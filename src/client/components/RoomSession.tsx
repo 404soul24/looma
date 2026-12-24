@@ -17,7 +17,7 @@ import {
 } from 'livekit-client';
 import { roomInviteUrl, type JoinGrant } from '../../shared/protocol';
 import { SignalLogger } from '../lib/signal-logger';
-import { Controls } from './Controls';
+import { Controls, type ControlsState } from './Controls';
 import { BrandMark, Icon } from './Icon';
 import { SignalLogPanel } from './SignalLogPanel';
 import { VideoTile } from './Tile';
@@ -114,6 +114,7 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
   const [micPending, setMicPending] = useState(false);
   const [cameraPending, setCameraPending] = useState(false);
   const [leaving, setLeaving] = useState(false);
+  const [mediaReady, setMediaReady] = useState(false);
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   const issueSeq = useRef(0);
   const leavingRef = useRef(false);
@@ -176,13 +177,20 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
       );
     };
 
-    const onConnectionStateChanged = (state: ConnectionState) => {
-      if (disposed) return;
+    const recordConnectionState = (state: ConnectionState, extra: Record<string, unknown> = {}) => {
+      if (previousConnection === state) return;
       logger.log('connection.state_changed', {
         state,
         ...(previousConnection ? { previous: previousConnection } : {}),
+        ...extra,
       });
       previousConnection = state;
+    };
+
+    const onConnectionStateChanged = (state: ConnectionState) => {
+      if (disposed) return;
+      // RoomEvent.Disconnected records this transition with its reason.
+      if (state !== ConnectionState.Disconnected) recordConnectionState(state);
       setConnState(state);
       bump();
     };
@@ -305,12 +313,7 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
     const onDisconnected = (reason?: DisconnectReason) => {
       if (disposed) return;
       const reasonLabel = disconnectReasonLabel(reason);
-      logger.log('connection.state_changed', {
-        state: ConnectionState.Disconnected,
-        ...(previousConnection ? { previous: previousConnection } : {}),
-        reason: reasonLabel,
-      });
-      previousConnection = ConnectionState.Disconnected;
+      recordConnectionState(ConnectionState.Disconnected, { reason: reasonLabel });
       setConnState(ConnectionState.Disconnected);
       bump();
       if (!leavingRef.current) {
@@ -350,6 +353,8 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
         // blocks the microphone (and the failure is visible in the log).
         await updateMicrophone(true);
         await updateCamera(true);
+        if (disposed) return;
+        setMediaReady(true);
       } catch (error) {
         if (disposed) return;
         logger.log('media.error', { context: 'connection', ...errorInfo(error) });
@@ -432,6 +437,8 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
     localCameraPublication || connState === ConnectionState.Disconnected ? 'Camera off' : 'Starting camera';
   const participantCount = 1 + remotes.length;
   const useGrid = remotes.length > 1;
+  const controlsState: ControlsState =
+    connState === ConnectionState.Disconnected ? 'unavailable' : mediaReady ? 'ready' : 'starting';
 
   return (
     <div className="room-shell" data-phase="room">
@@ -555,6 +562,7 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
       </main>
 
       <Controls
+        state={controlsState}
         micEnabled={micEnabled}
         cameraEnabled={cameraEnabled}
         micPending={micPending}

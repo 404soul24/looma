@@ -1341,6 +1341,15 @@ function evaluateSignaling(): void {
         .map((event) => ({ identity: detailOf(event).identity, remote: detailOf(event).remote })),
     },
   );
+  const jonahDisconnected = jonahEvents.filter(
+    (event) => typeOf(event) === 'connection.state_changed' && detailOf(event).state === 'disconnected',
+  );
+  const jonahDisconnectedDetail = jonahDisconnected[0] ? detailOf(jonahDisconnected[0]) : null;
+  check(
+    'events.jonah.leave-single-disconnected-with-reason',
+    jonahDisconnected.length === 1 && typeof jonahDisconnectedDetail?.reason === 'string',
+    { count: jonahDisconnected.length, detail: jonahDisconnectedDetail },
+  );
 
   const allTypes = events.map(typeOf);
   const typeCounts = countTypes(allTypes);

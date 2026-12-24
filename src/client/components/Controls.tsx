@@ -1,6 +1,9 @@
 import { Icon } from './Icon';
 
+export type ControlsState = 'starting' | 'ready' | 'unavailable';
+
 interface ControlsProps {
+  state: ControlsState;
   micEnabled: boolean;
   cameraEnabled: boolean;
   micPending: boolean;
@@ -12,6 +15,7 @@ interface ControlsProps {
 }
 
 export function Controls({
+  state,
   micEnabled,
   cameraEnabled,
   micPending,
@@ -21,40 +25,57 @@ export function Controls({
   onToggleCamera,
   onLeave,
 }: ControlsProps) {
-  const micLabel = micEnabled ? 'Mute microphone' : 'Unmute microphone';
-  const cameraLabel = cameraEnabled ? 'Turn camera off' : 'Turn camera on';
+  const ready = state === 'ready';
+  const micLabel =
+    state === 'starting'
+      ? 'Starting microphone'
+      : state === 'unavailable'
+        ? 'Microphone unavailable'
+        : micEnabled
+          ? 'Mute microphone'
+          : 'Unmute microphone';
+  const cameraLabel =
+    state === 'starting'
+      ? 'Starting camera'
+      : state === 'unavailable'
+        ? 'Camera unavailable'
+        : cameraEnabled
+          ? 'Turn camera off'
+          : 'Turn camera on';
+  const micIcon = state === 'unavailable' || (ready && !micEnabled) ? 'micOff' : 'mic';
+  const cameraIcon = state === 'unavailable' || (ready && !cameraEnabled) ? 'videoOff' : 'video';
 
   return (
     <footer className="controls" aria-label="Call controls">
       <div className="controls-inner">
         <button
           type="button"
-          className={`control${micEnabled ? '' : ' is-off'}`}
+          className={`control${ready && !micEnabled ? ' is-off' : ''}`}
           data-testid="mute-button"
-          data-state={micEnabled ? 'on' : 'off'}
-          aria-pressed={!micEnabled}
+          data-state={ready ? (micEnabled ? 'on' : 'off') : state}
+          aria-pressed={ready ? !micEnabled : undefined}
           aria-label={micLabel}
           onClick={onToggleMic}
-          disabled={micPending || leaving}
+          disabled={!ready || micPending || leaving}
         >
           <span className="control-icon">
-            <Icon name={micEnabled ? 'mic' : 'micOff'} size={24} />
+            <Icon name={micIcon} size={24} />
           </span>
           <span className="control-label">{micLabel}</span>
         </button>
 
         <button
           type="button"
-          className={`control${cameraEnabled ? '' : ' is-off'}`}
+          className={`control${ready && !cameraEnabled ? ' is-off' : ''}`}
           data-testid="camera-button"
-          data-state={cameraEnabled ? 'on' : 'off'}
-          aria-pressed={!cameraEnabled}
+          data-state={ready ? (cameraEnabled ? 'on' : 'off') : state}
+          aria-pressed={ready ? !cameraEnabled : undefined}
           aria-label={cameraLabel}
           onClick={onToggleCamera}
-          disabled={cameraPending || leaving}
+          disabled={!ready || cameraPending || leaving}
         >
           <span className="control-icon">
-            <Icon name={cameraEnabled ? 'video' : 'videoOff'} size={24} />
+            <Icon name={cameraIcon} size={24} />
           </span>
           <span className="control-label">{cameraLabel}</span>
         </button>
