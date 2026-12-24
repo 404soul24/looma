@@ -1,0 +1,11 @@
+# Local LiveKit SFU for Looma, using dev credentials (devkey / secret).
+#   docker compose up -d livekit
+services:
+  livekit:
+    image: livekit/livekit-server:v1.14.1
+    command: ["--dev", "--bind", "0.0.0.0"]
+    ports:
+      - "7880:7880" # HTTP/WebSocket signaling
+      - "7881:7881" # WebRTC over TCP
+      - "7882:7882/udp" # WebRTC media (UDP)
+    restart: unless-stopped
