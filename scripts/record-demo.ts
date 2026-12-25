@@ -1614,7 +1614,11 @@ async function main(): Promise<void> {
     check('livekit.started', true, { port: LIVEKIT_PORT, log: LIVEKIT_LOG });
 
     console.log('[record] starting Looma server on 127.0.0.1:3001');
-    appProc = spawnToLog(process.execPath, ['build/server/index.js'], APP_SERVER_LOG, {
+    appProc = spawnToLog(
+      process.execPath,
+      [join(ROOT, 'node_modules', 'next', 'dist', 'bin', 'next'), 'start', '-p', String(APP_PORT), '-H', '127.0.0.1'],
+      APP_SERVER_LOG,
+      {
       cwd: ROOT,
       env: {
         ...process.env,

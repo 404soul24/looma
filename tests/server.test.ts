@@ -1,56 +1,56 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { AddressInfo } from 'node:net';
-import type { Server } from 'node:http';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createApp } from '../src/server/app';
-import { EventLog } from '../src/server/event-log';
-import type { LoomaConfig } from '../src/server/livekit-token';
+import { GET as apiNotFound } from '../src/app/api/[...path]/route';
+import { POST as postEvents } from '../src/app/api/events/route';
+import { GET as getHealth } from '../src/app/api/health/route';
+import { POST as postToken } from '../src/app/api/token/route';
 import type { SignalEvent } from '../src/shared/protocol';
 
 const SECRET = 'test-secret-do-not-log-me-0123456789';
 
 let tempDir: string;
-let server: Server | undefined;
+let logPath: string;
+const savedEnv: Record<string, string | undefined> = {};
 
 beforeEach(async () => {
   tempDir = await mkdtemp(join(tmpdir(), 'looma-test-'));
+  logPath = join(tempDir, 'events.jsonl');
+  const env: Record<string, string> = {
+    LIVEKIT_URL: 'ws://127.0.0.1:7880',
+    LIVEKIT_API_KEY: 'devkey',
+    LIVEKIT_API_SECRET: SECRET,
+    LOOMA_EVENT_LOG: logPath,
+  };
+  for (const [key, value] of Object.entries(env)) {
+    savedEnv[key] = process.env[key];
+    process.env[key] = value;
+  }
 });
 
 afterEach(async () => {
-  if (server) {
-    await new Promise<void>((resolve) => server?.close(() => resolve()));
-    server = undefined;
+  for (const [key, value] of Object.entries(savedEnv)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
   }
   await rm(tempDir, { recursive: true, force: true });
 });
 
-async function startApp(options: { distDir?: string } = {}) {
-  const logPath = join(tempDir, 'events.jsonl');
-  const config: LoomaConfig = {
-    port: 0,
-    host: '127.0.0.1',
-    livekitUrl: 'ws://127.0.0.1:7880',
-    livekitApiKey: 'devkey',
-    livekitApiSecret: SECRET,
-    eventLogPath: logPath,
-    maxParticipants: 2,
-  };
-  const events = new EventLog(logPath);
-  const app = createApp({ config, events, distDir: options.distDir ?? join(tempDir, 'missing-dist') });
-  server = app.listen(0, '127.0.0.1');
-  await new Promise<void>((resolve) => server?.once('listening', () => resolve()));
-  const { port } = server.address() as AddressInfo;
-  const base = `http://127.0.0.1:${port}`;
-  async function readEvents(): Promise<SignalEvent[]> {
-    const raw = await readFile(logPath, 'utf8').catch(() => '');
-    return raw
-      .split('\n')
-      .filter((line) => line.trim().length > 0)
-      .map((line) => JSON.parse(line) as SignalEvent);
-  }
-  return { base, logPath, readEvents };
+async function readEvents(): Promise<SignalEvent[]> {
+  const raw = await readFile(logPath, 'utf8').catch(() => '');
+  return raw
+    .split('\n')
+    .filter((line) => line.trim().length > 0)
+    .map((line) => JSON.parse(line) as SignalEvent);
+}
+
+function jsonRequest(path: string, body: unknown): Request {
+  return new Request(`http://127.0.0.1${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  });
 }
 
 function decodeJwtPayload(token: string): Record<string, unknown> {
@@ -59,10 +59,9 @@ function decodeJwtPayload(token: string): Record<string, unknown> {
   return JSON.parse(Buffer.from(parts[1] ?? '', 'base64url').toString('utf8')) as Record<string, unknown>;
 }
 
-describe('Looma server API', () => {
+describe('Looma API route handlers', () => {
   it('reports health without leaking secrets', async () => {
-    const { base } = await startApp();
-    const response = await fetch(`${base}/api/health`);
+    const response = getHealth();
     expect(response.status).toBe(200);
     const text = await response.text();
     expect(JSON.parse(text)).toMatchObject({ ok: true, service: 'looma', livekitUrl: 'ws://127.0.0.1:7880' });
@@ -70,12 +69,7 @@ describe('Looma server API', () => {
   });
 
   it('issues a scoped grant with an opaque identity and logs without the JWT', async () => {
-    const { base, readEvents } = await startApp();
-    const response = await fetch(`${base}/api/token`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ room: 'looma-demo', name: '  Maya  ' }),
-    });
+    const response = await postToken(jsonRequest('/api/token', { room: 'looma-demo', name: '  Maya  ' }));
     expect(response.status).toBe(200);
     const grant = (await response.json()) as {
       url: string;
@@ -114,50 +108,32 @@ describe('Looma server API', () => {
     for (const event of events) expect(typeof event.ts).toBe('string');
 
     // Raw log file must never contain the signed token or the signing secret.
-    const raw = await readFile(join(tempDir, 'events.jsonl'), 'utf8');
+    const raw = await readFile(logPath, 'utf8');
     expect(raw).not.toContain(grant.token);
     expect(raw).not.toContain(SECRET);
     expect(raw).not.toContain(grant.token.split('.')[2] ?? 'never');
   });
 
   it('gives two participants distinct identities in the same room', async () => {
-    const { base } = await startApp();
     const join = async (name: string) =>
-      (await (
-        await fetch(`${base}/api/token`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ room: 'looma-demo', name }),
-        })
-      ).json()) as { identity: string };
+      (await (await postToken(jsonRequest('/api/token', { room: 'looma-demo', name }))).json()) as {
+        identity: string;
+      };
     const a = await join('Maya');
     const b = await join('Jonah');
     expect(a.identity).not.toBe(b.identity);
   });
 
   it('rejects invalid join input and logs the rejection without secrets', async () => {
-    const { base, readEvents } = await startApp();
-    const badRoom = await fetch(`${base}/api/token`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ room: 'Not A Room', name: 'Maya' }),
-    });
+    const badRoom = await postToken(jsonRequest('/api/token', { room: 'Not A Room', name: 'Maya' }));
     expect(badRoom.status).toBe(400);
     expect(await badRoom.json()).toMatchObject({ field: 'room' });
 
-    const badName = await fetch(`${base}/api/token`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ room: 'looma-demo', name: '   ' }),
-    });
+    const badName = await postToken(jsonRequest('/api/token', { room: 'looma-demo', name: '   ' }));
     expect(badName.status).toBe(400);
     expect(await badName.json()).toMatchObject({ field: 'name' });
 
-    const malformed = await fetch(`${base}/api/token`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: '{not json',
-    });
+    const malformed = await postToken(jsonRequest('/api/token', '{not json'));
     expect(malformed.status).toBe(400);
 
     const events = await readEvents();
@@ -167,13 +143,7 @@ describe('Looma server API', () => {
   });
 
   it('accepts browser events in order and rejects unknown event types', async () => {
-    const { base, readEvents } = await startApp();
-    const post = (body: unknown) =>
-      fetch(`${base}/api/events`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
+    const post = (body: unknown) => postEvents(jsonRequest('/api/events', body));
 
     const first = await post({
       actor: 'p_0123456789abcdef',
@@ -203,49 +173,18 @@ describe('Looma server API', () => {
   });
 
   it('returns a JSON 404 for unknown API routes', async () => {
-    const { base } = await startApp();
-    const response = await fetch(`${base}/api/nope`);
+    const response = apiNotFound();
     expect(response.status).toBe(404);
     expect(await response.json()).toMatchObject({ error: 'Not found.' });
   });
 
-  it('serves the built client with SPA fallback and immutable assets, even from a dot-directory path', async () => {
-    // A dot-directory in the project path (e.g. ~/.t3/...) must not be mistaken
-    // for a hidden file when sending index.html.
-    const distDir = join(tempDir, '.project', 'dist');
-    await mkdir(join(distDir, 'assets'), { recursive: true });
-    await writeFile(join(distDir, 'index.html'), '<!doctype html><div id="root"></div>');
-    await writeFile(join(distDir, 'assets', 'app.js'), 'console.log("looma");');
-    await writeFile(join(distDir, 'icon.svg'), '<svg xmlns="http://www.w3.org/2000/svg"></svg>');
-    const { base } = await startApp({ distDir });
+  it('rejects malformed event payloads and logs the rejection', async () => {
+    const response = await postEvents(jsonRequest('/api/events', '{nope'));
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: 'Request body must be valid JSON.' });
 
-    const root = await fetch(`${base}/`);
-    expect(root.status).toBe(200);
-    expect(root.headers.get('cache-control')).toBe('no-cache');
-    expect(await root.text()).toContain('id="root"');
-
-    const deepLink = await fetch(`${base}/?room=looma-demo`);
-    expect(deepLink.status).toBe(200);
-    expect(await deepLink.text()).toContain('id="root"');
-
-    const asset = await fetch(`${base}/assets/app.js`);
-    expect(asset.status).toBe(200);
-    expect(asset.headers.get('cache-control')).toContain('immutable');
-    expect(await asset.text()).toContain('looma');
-
-    const icon = await fetch(`${base}/icon.svg`);
-    expect(icon.status).toBe(200);
-    expect(await icon.text()).toContain('<svg');
-
-    const api = await fetch(`${base}/api/nope`);
-    expect(api.status).toBe(404);
-    expect(await api.json()).toMatchObject({ error: 'Not found.' });
-  });
-
-  it('explains how to build when the client dist folder is missing', async () => {
-    const { base } = await startApp();
-    const response = await fetch(`${base}/`);
-    expect(response.status).toBe(503);
-    expect(await response.text()).toContain('pnpm build');
+    const events = await readEvents();
+    expect(events.map((event) => event.type)).toEqual(['event.rejected']);
+    expect(events[0]?.detail).toMatchObject({ reason: 'malformed_json' });
   });
 });
