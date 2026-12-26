@@ -131,6 +131,7 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
   const [leaving, setLeaving] = useState(false);
   const [mediaReady, setMediaReady] = useState(false);
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const [focusedShareId, setFocusedShareId] = useState<string | null>(null);
   const issueSeq = useRef(0);
   const leavingRef = useRef(false);
   const copyTimer = useRef<number | null>(null);
@@ -506,6 +507,35 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
     localCameraPublication || connState === ConnectionState.Disconnected ? 'Camera off' : 'Starting camera';
   const participantCount = 1 + remotes.length;
   const useGrid = remotes.length > 1;
+  const focusedShare =
+    focusedShareId === null ? null : (shares.find((share) => share.identity === focusedShareId) ?? null);
+  const focusActive = focusedShare !== null && shares.length > 1;
+  const activeFocusedShareId = focusActive && focusedShare ? focusedShare.identity : '';
+
+  useEffect(() => {
+    if (
+      focusedShareId !== null &&
+      (shares.length <= 1 || !shares.some((share) => share.identity === focusedShareId))
+    ) {
+      setFocusedShareId(null);
+    }
+  }, [focusedShareId, shares]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
+      setFocusedShareId(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const toggleFocusedShare = (identity: string) => {
+    setFocusedShareId((previous) => (previous === identity ? null : identity));
+  };
+
   const controlsState: ControlsState =
     connState === ConnectionState.Disconnected ? 'unavailable' : mediaReady ? 'ready' : 'starting';
 
@@ -631,26 +661,83 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
           )}
 
           {shares.length > 0 ? (
-            <div className="absolute inset-0 flex flex-col gap-2.5 bg-[#0D1117] p-2.5" data-testid="share-stage">
-              <div
-                className={
-                  shares.length === 1
-                    ? 'grid min-h-0 flex-1 grid-cols-1 grid-rows-1 gap-2.5'
-                    : 'grid min-h-0 flex-1 auto-rows-fr grid-cols-1 gap-2.5 overflow-y-auto sm:grid-cols-2'
-                }
-              >
-                {shares.map((share) => (
-                  <div key={share.identity} className="min-h-0">
+            <div
+              className="absolute inset-0 flex flex-col gap-2.5 bg-[#0D1117] p-2.5"
+              data-testid="share-stage"
+              data-focused-share={activeFocusedShareId}
+            >
+              {focusActive && focusedShare ? (
+                <>
+                  <div className="min-h-0 flex-1" data-testid="focused-share">
                     <ScreenTile
-                      role={share.isLocal ? 'local' : 'remote'}
-                      name={share.name}
-                      identity={share.identity}
-                      videoTrack={share.track}
+                      role={focusedShare.isLocal ? 'local' : 'remote'}
+                      name={focusedShare.name}
+                      identity={focusedShare.identity}
+                      videoTrack={focusedShare.track}
+                      focused
+                      onToggleFocus={() => toggleFocusedShare(focusedShare.identity)}
                       className="rounded-[14px]"
                     />
                   </div>
-                ))}
-              </div>
+                  <div
+                    className="flex h-[104px] flex-none gap-2.5 overflow-x-auto max-lg:h-[84px]"
+                    data-testid="other-shares-strip"
+                    aria-label="Other shares"
+                  >
+                    {shares
+                      .filter((share) => share.identity !== focusedShare.identity)
+                      .map((share) => (
+                        <div
+                          key={share.identity}
+                          className="h-full w-[168px] flex-none cursor-pointer overflow-hidden rounded-[12px] max-lg:w-[128px]"
+                          data-testid="other-share-cell"
+                          data-identity={share.identity}
+                          onClick={() => setFocusedShareId(share.identity)}
+                        >
+                          <ScreenTile
+                            role={share.isLocal ? 'local' : 'remote'}
+                            name={share.name}
+                            identity={share.identity}
+                            videoTrack={share.track}
+                            focused={false}
+                            onToggleFocus={() => setFocusedShareId(share.identity)}
+                            compact
+                            className="rounded-[12px]"
+                          />
+                        </div>
+                      ))}
+                  </div>
+                </>
+              ) : (
+                <div
+                  className={
+                    shares.length === 1
+                      ? 'grid min-h-0 flex-1 grid-cols-1 grid-rows-1 gap-2.5'
+                      : 'grid min-h-0 flex-1 auto-rows-fr grid-cols-1 gap-2.5 overflow-y-auto sm:grid-cols-2'
+                  }
+                >
+                  {shares.map((share, index) => {
+                    const isLastOddTile =
+                      shares.length > 1 && shares.length % 2 === 1 && index === shares.length - 1;
+                    return (
+                      <div
+                        key={share.identity}
+                        className={isLastOddTile ? 'min-h-0 sm:col-span-2' : 'min-h-0'}
+                      >
+                        <ScreenTile
+                          role={share.isLocal ? 'local' : 'remote'}
+                          name={share.name}
+                          identity={share.identity}
+                          videoTrack={share.track}
+                          focused={false}
+                          onToggleFocus={() => toggleFocusedShare(share.identity)}
+                          className="rounded-[14px]"
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
 
               <div
                 className="flex h-[104px] flex-none gap-2.5 overflow-x-auto max-lg:h-[84px]"

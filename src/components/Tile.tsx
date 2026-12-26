@@ -183,6 +183,9 @@ interface ScreenTileProps {
   identity: string;
   videoTrack?: LocalVideoTrack | RemoteVideoTrack;
   className?: string;
+  focused?: boolean;
+  onToggleFocus?: () => void;
+  compact?: boolean;
 }
 
 /**
@@ -190,7 +193,16 @@ interface ScreenTileProps {
  * the local sharer) and the video letterboxes with object-contain so the
  * shared content is shown in full, never cropped.
  */
-export function ScreenTile({ role, name, identity, videoTrack, className }: ScreenTileProps) {
+export function ScreenTile({
+  role,
+  name,
+  identity,
+  videoTrack,
+  className,
+  focused = false,
+  onToggleFocus,
+  compact = false,
+}: ScreenTileProps) {
   const isLocal = role === 'local';
   const videoRef = useRef<HTMLVideoElement>(null);
 
@@ -213,11 +225,13 @@ export function ScreenTile({ role, name, identity, videoTrack, className }: Scre
 
   return (
     <article
-      className={cn('relative h-full w-full overflow-hidden bg-black', className)}
+      className={cn('group relative h-full w-full overflow-hidden bg-black', className)}
       data-testid={`${isLocal ? 'local' : 'remote'}-screen-tile`}
       data-name={name}
       data-identity={identity}
+      data-focused={focused ? 'true' : 'false'}
       aria-label={`${name} sharing screen`}
+      onDoubleClick={() => onToggleFocus?.()}
     >
       <video
         ref={videoRef}
@@ -227,13 +241,49 @@ export function ScreenTile({ role, name, identity, videoTrack, className }: Scre
         playsInline
         muted={isLocal}
       />
-      <div className="absolute bottom-3 left-3 z-10 inline-flex items-center gap-2 rounded-full bg-black/70 py-1.5 pl-3 pr-1.5 font-semibold text-white backdrop-blur-sm">
+
+      <div className="absolute right-3 top-3 z-20 flex items-center gap-2">
+        {focused && (
+          <span
+            className="inline-flex items-center rounded-full bg-[#6366F1] px-2 py-1 text-[10px] font-bold uppercase tracking-[0.08em] text-white shadow-lg"
+            data-testid="screen-focused-badge"
+          >
+            Focused
+          </span>
+        )}
+        <button
+          type="button"
+          className={cn(
+            'inline-flex items-center rounded-full border border-white/20 bg-black/75 font-semibold text-white shadow-lg backdrop-blur-sm transition hover:bg-black/90 focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white',
+            compact ? 'px-2.5 py-1 text-[10px]' : 'px-3 py-1.5 text-[11px]',
+            focused ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100',
+          )}
+          data-testid="screen-focus-button"
+          aria-label={focused ? `Exit focus, ${name}'s screen` : `Focus ${name}'s screen`}
+          aria-pressed={focused}
+          onClick={(event) => {
+            event.stopPropagation();
+            onToggleFocus?.();
+          }}
+        >
+          {focused ? 'Exit focus' : compact ? 'Focus' : 'Focus screen'}
+        </button>
+      </div>
+
+      <div
+        className={cn(
+          'absolute bottom-3 left-3 z-10 inline-flex items-center gap-2 rounded-full bg-black/70 font-semibold text-white backdrop-blur-sm',
+          compact ? 'bottom-2 left-2 py-1 pl-2 pr-1 text-[10px]' : 'py-1.5 pl-3 pr-1.5',
+        )}
+      >
         <span className="h-1.5 w-1.5 flex-none rounded-full bg-[#22C55E]" aria-hidden="true" />
         <span className="tile-name">{isLocal ? `${name} (you)` : name}</span>
-        <span className="inline-flex items-center gap-1 rounded-full bg-[#6366F1] px-2 py-0.5 text-[10.5px] font-bold text-white">
-          <Icon name="screenShare" size={11} />
-          Sharing screen
-        </span>
+        {!compact && (
+          <span className="inline-flex items-center gap-1 rounded-full bg-[#6366F1] px-2 py-0.5 text-[10.5px] font-bold text-white">
+            <Icon name="screenShare" size={11} />
+            Sharing screen
+          </span>
+        )}
       </div>
     </article>
   );
