@@ -17,7 +17,7 @@ type FieldName = 'room' | 'name';
 const STEPS = [
   ['01', 'Open the link'],
   ['02', 'Allow camera + mic'],
-  ['03', 'Two seats, talk'],
+  ['03', 'Everyone joins in'],
 ] as const;
 
 export function Lobby({ onJoined, initialRoom = '', initialName = '' }: LobbyProps) {
@@ -114,9 +114,9 @@ export function Lobby({ onJoined, initialRoom = '', initialName = '' }: LobbyPro
         >
           <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#A5B4FC]">Ready to join?</p>
           <h1 className="mt-2 text-[30px] font-bold leading-[1.1] tracking-tight">
-            Two seats.
-            <br />
             One room.
+            <br />
+            Everyone in.
           </h1>
           <p className="mt-2 text-[13px] leading-relaxed text-zinc-400">
             A small, self-hosted video room for a real conversation — no account, no download.
@@ -129,7 +129,7 @@ export function Lobby({ onJoined, initialRoom = '', initialName = '' }: LobbyPro
             <span className="flex h-[34px] w-[34px] flex-none items-center justify-center rounded-full border border-dashed border-white/15 text-xs font-bold text-zinc-500">
               +
             </span>
-            <span className="text-[11.5px] text-zinc-400">Up to two people per room</span>
+            <span className="text-[11.5px] text-zinc-400">As many people as you invite</span>
           </div>
 
           <form className="mt-5 flex flex-col gap-3.5" onSubmit={handleSubmit} noValidate>

@@ -55,6 +55,10 @@ export const CLIENT_EVENT_TYPES = [
   'media.camera_requested',
   'media.camera_applied',
   'media.camera_failed',
+  'media.screen_requested',
+  'media.screen_applied',
+  'media.screen_failed',
+  'media.screen_cancelled',
   'media.error',
   'room.left',
 ] as const;

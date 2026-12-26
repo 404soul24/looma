@@ -6,6 +6,7 @@ export type IconName =
   | 'micOff'
   | 'video'
   | 'videoOff'
+  | 'screenShare'
   | 'leave'
   | 'link'
   | 'check'
@@ -66,6 +67,12 @@ export function Icon({ name, size = 22, ...rest }: IconProps) {
           <path d="M3 3l18 18" />
           <path d="M15.5 10.4l5.6-3.1v9.4l-2.3-1.28" />
           <path d="M13.1 6H5.5a3 3 0 0 0-3 3v6a3 3 0 0 0 3 3h7a3 3 0 0 0 2.94-2.4" />
+        </>
+      )}
+      {name === 'screenShare' && (
+        <>
+          <rect x="2.5" y="4" width="19" height="12.5" rx="2" />
+          <path d="M8.5 20.5h7M12 16.5v4" />
         </>
       )}
       {name === 'leave' && (

@@ -21,7 +21,7 @@ import { Button } from './ui/button';
 import { Controls, type ControlsState } from './Controls';
 import { BrandMark, Icon } from './Icon';
 import { SignalLogPanel } from './SignalLogPanel';
-import { VideoTile } from './Tile';
+import { ScreenTile, VideoTile } from './Tile';
 
 interface RoomSessionProps {
   grant: JoinGrant;
@@ -57,7 +57,14 @@ function describeIssue(context: string, error: unknown): string {
   if (context === 'connection') {
     return 'Could not connect to the room. Check that the LiveKit server is running, then try again.';
   }
-  const device = context === 'microphone' ? 'microphone' : context === 'camera' ? 'camera' : 'device';
+  const device =
+    context === 'microphone'
+      ? 'microphone'
+      : context === 'camera'
+        ? 'camera'
+        : context === 'screen'
+          ? 'screen'
+          : 'device';
   switch (errorName) {
     case 'NotAllowedError':
     case 'SecurityError':
@@ -82,6 +89,12 @@ function disconnectReasonLabel(reason: DisconnectReason | undefined): string {
 
 function remoteVideoTrack(participant: RemoteParticipant): RemoteVideoTrack | undefined {
   const publication = participant.getTrackPublication(Track.Source.Camera);
+  if (!publication || publication.isMuted || !publication.track) return undefined;
+  return publication.track as RemoteVideoTrack;
+}
+
+function remoteScreenTrack(participant: RemoteParticipant): RemoteVideoTrack | undefined {
+  const publication = participant.getTrackPublication(Track.Source.ScreenShare);
   if (!publication || publication.isMuted || !publication.track) return undefined;
   return publication.track as RemoteVideoTrack;
 }
@@ -114,6 +127,7 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
   const [issues, setIssues] = useState<RoomIssue[]>([]);
   const [micPending, setMicPending] = useState(false);
   const [cameraPending, setCameraPending] = useState(false);
+  const [screenPending, setScreenPending] = useState(false);
   const [leaving, setLeaving] = useState(false);
   const [mediaReady, setMediaReady] = useState(false);
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
@@ -151,6 +165,25 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
     } catch (error) {
       logger.log('media.camera_failed', { source: 'camera', enabled, ...errorInfo(error) });
       addIssue('camera', error);
+    } finally {
+      bump();
+    }
+  };
+
+  const updateScreenShare = async (enabled: boolean) => {
+    logger.log('media.screen_requested', { source: 'screen_share', enabled });
+    try {
+      await room.localParticipant.setScreenShareEnabled(enabled);
+      logger.log('media.screen_applied', { source: 'screen_share', enabled });
+    } catch (error) {
+      // Dismissing the browser picker surfaces as AbortError in some browsers:
+      // nothing was shared, so log it as cancelled rather than a failure.
+      if (enabled && errorInfo(error).errorName === 'AbortError') {
+        logger.log('media.screen_cancelled', { source: 'screen_share', ...errorInfo(error) });
+      } else {
+        logger.log('media.screen_failed', { source: 'screen_share', enabled, ...errorInfo(error) });
+        addIssue('screen', error);
+      }
     } finally {
       bump();
     }
@@ -396,6 +429,13 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
     setCameraPending(false);
   };
 
+  const handleToggleScreenShare = async () => {
+    if (screenPending || leaving) return;
+    setScreenPending(true);
+    await updateScreenShare(!room.localParticipant.isScreenShareEnabled);
+    setScreenPending(false);
+  };
+
   const handleLeave = async () => {
     if (leavingRef.current) return;
     leavingRef.current = true;
@@ -430,9 +470,37 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
   const entries = useSyncExternalStore(logger.subscribe, logger.getSnapshot);
   const localCameraPublication = localParticipant.getTrackPublication(Track.Source.Camera);
   const localMicPublication = localParticipant.getTrackPublication(Track.Source.Microphone);
+  const localScreenPublication = localParticipant.getTrackPublication(Track.Source.ScreenShare);
   const localVideoTrack = localCameraPublication?.track as LocalVideoTrack | undefined;
+  const localScreenTrack =
+    localScreenPublication && !localScreenPublication.isMuted
+      ? (localScreenPublication.track as LocalVideoTrack | undefined)
+      : undefined;
   const micEnabled = localParticipant.isMicrophoneEnabled;
   const cameraEnabled = localParticipant.isCameraEnabled;
+  const screenSharing = localParticipant.isScreenShareEnabled;
+  // Every active share at once: remote shares first, then our own. Screen
+  // tracks stay separate from camera tracks, so sharing never disturbs them.
+  const shares: Array<{
+    identity: string;
+    name: string;
+    isLocal: boolean;
+    track: LocalVideoTrack | RemoteVideoTrack;
+  }> = [];
+  for (const participant of remotes) {
+    const track = remoteScreenTrack(participant);
+    if (track) {
+      shares.push({
+        identity: participant.identity,
+        name: participant.name || participant.identity,
+        isLocal: false,
+        track,
+      });
+    }
+  }
+  if (localScreenTrack) {
+    shares.push({ identity: grant.identity, name: grant.name, isLocal: true, track: localScreenTrack });
+  }
   const localCameraOff = !cameraEnabled;
   const localCameraOffLabel =
     localCameraPublication || connState === ConnectionState.Disconnected ? 'Camera off' : 'Starting camera';
@@ -500,6 +568,15 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
             <span className="h-[7px] w-[7px] rounded-full" style={{ background: connDotColor }} aria-hidden="true" />
             {connectionLabel(connState)}
           </span>
+          {shares.length > 0 && (
+            <span
+              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full bg-[#6366F1] px-3.5 py-[7px] text-xs font-bold text-white"
+              data-testid="sharing-count"
+            >
+              <Icon name="screenShare" size={14} />
+              {shares.length} sharing
+            </span>
+          )}
           <span
             className="inline-flex items-center gap-2 whitespace-nowrap rounded-full border border-white/10 bg-[#12161E] px-3.5 py-[7px] text-xs font-semibold text-zinc-300"
             data-testid="participant-count"
@@ -540,7 +617,7 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
             </div>
           )}
 
-          {remotes.length === 0 && (
+          {remotes.length === 0 && shares.length === 0 && (
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 p-6 text-center">
               <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#A5B4FC]">Room open</p>
               <h2 className="text-[28px] font-bold leading-tight tracking-tight text-zinc-100">
@@ -553,6 +630,71 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
             </div>
           )}
 
+          {shares.length > 0 ? (
+            <div className="absolute inset-0 flex flex-col gap-2.5 bg-[#0D1117] p-2.5" data-testid="share-stage">
+              <div
+                className={
+                  shares.length === 1
+                    ? 'grid min-h-0 flex-1 grid-cols-1 grid-rows-1 gap-2.5'
+                    : 'grid min-h-0 flex-1 auto-rows-fr grid-cols-1 gap-2.5 overflow-y-auto sm:grid-cols-2'
+                }
+              >
+                {shares.map((share) => (
+                  <div key={share.identity} className="min-h-0">
+                    <ScreenTile
+                      role={share.isLocal ? 'local' : 'remote'}
+                      name={share.name}
+                      identity={share.identity}
+                      videoTrack={share.track}
+                      className="rounded-[14px]"
+                    />
+                  </div>
+                ))}
+              </div>
+
+              <div
+                className="flex h-[104px] flex-none gap-2.5 overflow-x-auto max-lg:h-[84px]"
+                data-testid="camera-filmstrip"
+                aria-label="Cameras while screens are being shared"
+              >
+                <div className="h-full w-[168px] flex-none overflow-hidden rounded-[12px] max-lg:w-[128px]">
+                  <VideoTile
+                    role="local"
+                    name={grant.name}
+                    identity={grant.identity}
+                    videoTrack={localVideoTrack}
+                    micMuted={publicationMuted(localMicPublication)}
+                    cameraOff={localCameraOff}
+                    cameraOffLabel={localCameraOffLabel}
+                    compact
+                  />
+                </div>
+                {remotes.map((participant) => {
+                  const displayName = participant.name || participant.identity;
+                  const microphonePublication = participant.getTrackPublication(Track.Source.Microphone);
+                  const videoTrack = remoteVideoTrack(participant);
+                  return (
+                    <div
+                      key={participant.identity}
+                      className="h-full w-[168px] flex-none overflow-hidden rounded-[12px] max-lg:w-[128px]"
+                    >
+                      <VideoTile
+                        role="remote"
+                        name={displayName}
+                        identity={participant.identity}
+                        videoTrack={videoTrack}
+                        audioTrack={remoteAudioTrack(participant)}
+                        micMuted={publicationMuted(microphonePublication)}
+                        cameraOff={!videoTrack}
+                        compact
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ) : (
+            <>
           <div
             className={
               useGrid
@@ -615,6 +757,8 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
               />
             </div>
           )}
+            </>
+          )}
         </section>
 
         <SignalLogPanel entries={entries} />
@@ -624,11 +768,14 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
         state={controlsState}
         micEnabled={micEnabled}
         cameraEnabled={cameraEnabled}
+        screenSharing={screenSharing}
         micPending={micPending}
         cameraPending={cameraPending}
+        screenPending={screenPending}
         leaving={leaving}
         onToggleMic={() => void handleToggleMic()}
         onToggleCamera={() => void handleToggleCamera()}
+        onToggleScreenShare={() => void handleToggleScreenShare()}
         onLeave={() => void handleLeave()}
       />
     </div>

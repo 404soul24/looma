@@ -34,7 +34,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): LoomaConfig {
     livekitApiKey,
     livekitApiSecret,
     eventLogPath,
-    maxParticipants: 2,
+    maxParticipants: 0,
   };
 }
 
@@ -91,8 +91,8 @@ export async function issueJoinGrant(options: IssueTokenOptions): Promise<Issued
     canSubscribe: true,
     canPublishData: true,
   });
-  // Keep the slice to two seats per room. If a deployment's LiveKit version
-  // ignores the claim, the room still works; the harness only needs two tabs.
+  // No seat cap: 0 leaves the roomConfig unset, so any number of people can
+  // join one room (and share screens at the same time).
   if (config.maxParticipants > 0) {
     token.roomConfig = new RoomConfiguration({ maxParticipants: config.maxParticipants });
   }

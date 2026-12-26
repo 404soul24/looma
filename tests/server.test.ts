@@ -95,7 +95,7 @@ describe('Looma API route handlers', () => {
       canSubscribe: true,
       canPublishData: true,
     });
-    expect(claims.roomConfig).toMatchObject({ maxParticipants: 2 });
+    expect(claims.roomConfig).toBeUndefined();
 
     const events = await readEvents();
     expect(events.map((event) => event.type)).toEqual(['token.requested', 'token.issued']);

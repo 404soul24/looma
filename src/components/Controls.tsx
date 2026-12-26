@@ -7,11 +7,14 @@ interface ControlsProps {
   state: ControlsState;
   micEnabled: boolean;
   cameraEnabled: boolean;
+  screenSharing: boolean;
   micPending: boolean;
   cameraPending: boolean;
+  screenPending: boolean;
   leaving: boolean;
   onToggleMic: () => void;
   onToggleCamera: () => void;
+  onToggleScreenShare: () => void;
   onLeave: () => void;
 }
 
@@ -28,11 +31,14 @@ export function Controls({
   state,
   micEnabled,
   cameraEnabled,
+  screenSharing,
   micPending,
   cameraPending,
+  screenPending,
   leaving,
   onToggleMic,
   onToggleCamera,
+  onToggleScreenShare,
   onLeave,
 }: ControlsProps) {
   const ready = state === 'ready';
@@ -52,6 +58,14 @@ export function Controls({
         : cameraEnabled
           ? 'Turn camera off'
           : 'Turn camera on';
+  const screenLabel =
+    state === 'starting' || (screenPending && !screenSharing)
+      ? 'Starting screen share'
+      : state === 'unavailable'
+        ? 'Screen share unavailable'
+        : screenSharing
+          ? 'Stop sharing'
+          : 'Share screen';
   const micIcon = state === 'unavailable' || (ready && !micEnabled) ? 'micOff' : 'mic';
   const cameraIcon = state === 'unavailable' || (ready && !cameraEnabled) ? 'videoOff' : 'video';
 
@@ -84,6 +98,23 @@ export function Controls({
         >
           <Icon name={cameraIcon} size={17} />
           <ControlLabel full={cameraLabel} short={cameraEnabled ? 'Camera off' : 'Camera on'} />
+        </Button>
+
+        <Button
+          variant={ready && screenSharing ? 'default' : 'ghost'}
+          size="pill"
+          data-testid="share-button"
+          data-state={ready ? (screenSharing ? 'on' : 'off') : state}
+          aria-pressed={ready ? screenSharing : undefined}
+          aria-label={screenLabel}
+          onClick={onToggleScreenShare}
+          disabled={!ready || screenPending || leaving}
+        >
+          <Icon name="screenShare" size={17} />
+          <ControlLabel
+            full={screenLabel}
+            short={screenSharing ? 'Stop sharing' : screenPending ? 'Starting…' : 'Share screen'}
+          />
         </Button>
 
         <span className="mx-1 h-5 w-px bg-white/10" aria-hidden="true" />

@@ -176,3 +176,65 @@ export function VideoTile({
     </article>
   );
 }
+
+interface ScreenTileProps {
+  role: 'local' | 'remote';
+  name: string;
+  identity: string;
+  videoTrack?: LocalVideoTrack | RemoteVideoTrack;
+  className?: string;
+}
+
+/**
+ * One screen-share tile. Unlike a camera tile it is never mirrored (even for
+ * the local sharer) and the video letterboxes with object-contain so the
+ * shared content is shown in full, never cropped.
+ */
+export function ScreenTile({ role, name, identity, videoTrack, className }: ScreenTileProps) {
+  const isLocal = role === 'local';
+  const videoRef = useRef<HTMLVideoElement>(null);
+
+  useEffect(() => {
+    const element = videoRef.current;
+    if (!element) return;
+    if (!videoTrack) {
+      element.srcObject = null;
+      return;
+    }
+    element.muted = isLocal;
+    videoTrack.attach(element);
+    void element.play().catch(() => {
+      // Autoplay is best-effort.
+    });
+    return () => {
+      videoTrack.detach(element);
+    };
+  }, [videoTrack, isLocal]);
+
+  return (
+    <article
+      className={cn('relative h-full w-full overflow-hidden bg-black', className)}
+      data-testid={`${isLocal ? 'local' : 'remote'}-screen-tile`}
+      data-name={name}
+      data-identity={identity}
+      aria-label={`${name} sharing screen`}
+    >
+      <video
+        ref={videoRef}
+        className="absolute inset-0 h-full w-full object-contain"
+        data-testid={`${isLocal ? 'local' : 'remote'}-screen-video`}
+        autoPlay
+        playsInline
+        muted={isLocal}
+      />
+      <div className="absolute bottom-3 left-3 z-10 inline-flex items-center gap-2 rounded-full bg-black/70 py-1.5 pl-3 pr-1.5 font-semibold text-white backdrop-blur-sm">
+        <span className="h-1.5 w-1.5 flex-none rounded-full bg-[#22C55E]" aria-hidden="true" />
+        <span className="tile-name">{isLocal ? `${name} (you)` : name}</span>
+        <span className="inline-flex items-center gap-1 rounded-full bg-[#6366F1] px-2 py-0.5 text-[10.5px] font-bold text-white">
+          <Icon name="screenShare" size={11} />
+          Sharing screen
+        </span>
+      </div>
+    </article>
+  );
+}
