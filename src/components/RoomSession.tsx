@@ -730,7 +730,9 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
                           identity={share.identity}
                           videoTrack={share.track}
                           focused={false}
-                          onToggleFocus={() => toggleFocusedShare(share.identity)}
+                          onToggleFocus={
+                            shares.length > 1 ? () => toggleFocusedShare(share.identity) : undefined
+                          }
                           className="rounded-[14px]"
                         />
                       </div>

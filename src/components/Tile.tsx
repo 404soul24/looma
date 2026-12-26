@@ -242,6 +242,7 @@ export function ScreenTile({
         muted={isLocal}
       />
 
+      {onToggleFocus && (
       <div className="absolute right-3 top-3 z-20 flex items-center gap-2">
         {focused && (
           <span
@@ -269,6 +270,7 @@ export function ScreenTile({
           {focused ? 'Exit focus' : compact ? 'Focus' : 'Focus screen'}
         </button>
       </div>
+      )}
 
       <div
         className={cn(
