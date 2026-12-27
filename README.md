@@ -76,13 +76,16 @@
 - **Simultaneous screen sharing** — multiple participants can share at the same time without disturbing camera or audio tracks. Shares are never mirrored or cropped (`object-contain`), there is a live “N sharing” counter, and any share can be **focused/pinned** full-stage (exit with the button or `Esc`).
 - **Call controls** — mute/unmute microphone, camera on/off, share/stop screen share, and leave, with accessible labels that swap state (`Mute microphone` / `Unmute microphone`, `Share screen` / `Stop sharing`, …) and controls that stay disabled until media is ready.
 - **Visible remote state** — `Muted` badges when a microphone is off, and an initials + `Camera off` placeholder when a camera is off.
+- **Room chat** — an in-room chat drawer over the stage: ephemeral in-memory messages (cleared on leave), sender name + `HH:MM`, unread badge while closed, `Enter` sends (`Shift+Enter` ignored), `Esc` closes, 1–500 character trimmed messages. The drawer shifts the self-preview so nothing is covered.
+- **Quick reactions** — a six-emoji palette (`👍 🎉 ❤️ 😂 👏 🙌`) above the dock; one tap fires a floating burst anchored to the sender's tile for everyone and closes the palette. Bursts live for ~2.4s and fall back to a static fade under `prefers-reduced-motion`.
+- **Hand raise + roster** — a persistent requested-to-speak signal: toggled from the dock (`Raise hand` / gold `Lower hand`), shown as a gold **Hand raised** badge on the speaker's tile, self-preview/grid tile, and the **Roster** panel above the log. Late joiners receive a `hand.state` snapshot, so raised hands survive joining mid-meeting and clear when the person leaves.
 - **Connection awareness** — connection state, participant count, room code, copy-link feedback, and plain-language device/connection errors.
-- **Readable signaling** — a compact in-app **Signaling log** panel mirrors every event the browser also appends to `artifacts/signaling/app-events.jsonl` (token issuance, joins, track publish/subscribe, mute/camera/screen changes, leaves). Secrets are never logged.
-- **Hardened join path** — server-side validation, opaque participant identities (`p_<16 hex>`), and scoped, short-lived (2-hour) LiveKit grants with `roomJoin`, `canPublish`, `canSubscribe`, and `canPublishData`.
+- **Readable signaling** — a compact in-app **Signaling log** panel mirrors every event the browser also appends to `artifacts/signaling/app-events.jsonl` (token issuance, joins, track publish/subscribe, mute/camera/screen changes, chat, reactions, hand raises/lowers, leaves). Secrets are never logged.
+- **Hardened join path** — server-side validation, opaque participant identities (`p_<16 hex>`), and scoped, short-lived (2-hour) LiveKit grants with `roomJoin`, `canPublish`, `canSubscribe`, and `canPublishData`. Social features reuse the existing `canPublishData` grant; no token changes were needed.
 
 ### Not included (yet)
 
-No accounts or sign-in, invite permissions, waiting room or host controls, chat, reactions, device picker, virtual backgrounds, in-app recording, E2EE, TURN/TLS deployment config, or log retention. This is a local/evaluation slice — see [Security & production limits](#security--production-limits) before exposing it to a network.
+No accounts or sign-in, invite permissions, waiting room or host controls, persistent chat history, device picker, virtual backgrounds, in-app recording, E2EE, TURN/TLS deployment config, or log retention. This is a local/evaluation slice — see [Security & production limits](#security--production-limits) before exposing it to a network.
 
 ## Quick start
 
@@ -93,7 +96,7 @@ No accounts or sign-in, invite permissions, waiting room or host controls, chat,
 | Node.js | `>= 22.12` | developed with Node 24 |
 | pnpm | latest | developed with pnpm 12 |
 | LiveKit server | `v1.14.1` | local binary in `.tools/` or Docker; `--dev` mode uses `devkey` / `secret` |
-| ffmpeg + ffprobe | — | only for `pnpm record:demo` |
+| ffmpeg + ffprobe | — | only for `pnpm record:demo` and `pnpm record:room-social` |
 
 ### 1. Install
 
@@ -179,7 +182,8 @@ flowchart LR
 
 - The browser asks `POST /api/token` for a join grant; the server validates the input, mints an opaque identity, signs a scoped LiveKit JWT, and returns `{ url, token, room, identity, name }`.
 - The browser connects to LiveKit with that grant and publishes camera, microphone, and (optionally) screen-share tracks. Screen tracks are kept separate from camera tracks, so sharing never disturbs them.
-- Every meaningful transition — connection state, joins/leaves, track lifecycle, and requested vs. applied media changes — is mirrored to the in-app log panel and POSTed to `POST /api/events`, which appends it to the JSONL log. Actor attribution is by *subject*: events one tab observes about another participant are recorded under that participant’s identity, so each person’s timeline reads consistently across tabs.
+- Every meaningful transition — connection state, joins/leaves, track lifecycle, requested vs. applied media changes, and social activity — is mirrored to the in-app log panel and POSTed to `POST /api/events`, which appends it to the JSONL log. Actor attribution is by *subject*: events one tab observes about another participant are recorded under that participant’s identity, so each person’s timeline reads consistently across tabs.
+- Chat, reactions, and hand state travel peer-to-peer over LiveKit’s reliable data channel on topic `looma.room` (`canPublishData`). The shared protocol validates each frame (`chat`, `reaction`, `hand`, `hand.state`), derives the sender identity and name from the LiveKit participant, deduplicates message ids, caps chat history at 200 messages and takes the allowed emoji list from `REACTION_EMOJIS`. `hand.state` snapshots are sent directly to a joining participant so raised hands replay to late joiners; snapshots are never written to the log.
 
 ## API reference
 
@@ -208,7 +212,7 @@ Every line in `artifacts/signaling/app-events.jsonl` has the shape:
 
 Server event types: `token.requested`, `token.issued`, `token.rejected`, `event.rejected`.
 
-Browser event types: `connection.state_changed`, `participant.joined`, `participant.left`, `track.published`, `track.unpublished`, `track.subscribed`, `track.unsubscribed`, `track.muted`, `track.unmuted`, `media.mute_requested` / `media.mute_applied` / `media.mute_failed`, `media.camera_requested` / `media.camera_applied` / `media.camera_failed`, `media.screen_requested` / `media.screen_applied` / `media.screen_failed` / `media.screen_cancelled`, `media.error`, `room.left`.
+Browser event types: `connection.state_changed`, `participant.joined`, `participant.left`, `track.published`, `track.unpublished`, `track.subscribed`, `track.unsubscribed`, `track.muted`, `track.unmuted`, `media.mute_requested` / `media.mute_applied` / `media.mute_failed`, `media.camera_requested` / `media.camera_applied` / `media.camera_failed`, `media.screen_requested` / `media.screen_applied` / `media.screen_failed` / `media.screen_cancelled`, `media.error`, `room.left`, and the social family `chat.message`, `reaction.sent`, `hand.raised`, `hand.lowered`. Social entries render in gold and are attributed to the LiveKit participant who sent them; `hand.state` snapshots are protocol-only and never logged.
 
 For media controls, `media.*_requested` is written before calling LiveKit and `*_applied` after it resolves (`enabled: false` means the device was turned off). Dismissing the browser’s screen-picker is logged as `media.screen_cancelled`, not a failure. Camera off is modelled by LiveKit as muting the camera track, so it appears as `track.muted` with `source: "camera"`.
 
@@ -238,13 +242,32 @@ The harness (`scripts/record-demo.ts`) needs ports `7880` and `3001` free, the `
 
 Outputs land in `artifacts/` (gitignored, regenerated each run): a side-by-side `demo.mp4` (silent — audio liveness is proven by assertions, not playback), `poster.png`, ten screenshots, both logs, and `run-summary.json` with every assertion and measured value. Committed snapshots of verified runs are kept in [`evidence/`](evidence/) (pre-redesign run at the root; current Next.js run in `evidence/after/`).
 
+### Room social verification
+
+```sh
+pnpm record:room-social
+```
+
+The social harness (`scripts/record-room-social.ts`) runs a four-join, multi-participant scenario against the production build: Maya and Jonah join, exchange chat, Jonah raises his hand and fires a 🎉 burst, Sam joins late and receives the raised-hand snapshot, Maya reacts 👍 under reduced motion, Jonah lowers his hand, and Maya leaves and rejoins with a fresh identity to prove chat is ephemeral. It asserts 62 checks, including:
+
+- chat drawer empty state, send rules, unread badges, cross-visibility, and the signaling log mirror;
+- the six-emoji allowlist, palette open/close rules, tile-anchored bursts seen by both tabs, the ~2.4s lifetime, and the reduced-motion static fade;
+- hand badges on tiles, PiP/grid, and roster, late-join `hand.state` replay without extra log entries, and lower-hand sync;
+- the recorded `app-events.jsonl` allowlist and attribution for `chat.message` (8), `reaction.sent` (5), `hand.raised` (2), `hand.lowered` (3), and zero `hand.state` entries;
+- unchanged token requests, grants (`canPublishData` reused, TTL 7200, no `roomConfig`), and `src/server/livekit-token.ts` (`git diff` empty);
+- the assembled 1920×600 `room-social.mp4` and poster.
+
+Outputs mirror the demo layout under `artifacts/room-social/` and are committed as a verified snapshot in [`evidence/room-social/`](evidence/room-social/) (`run-summary.json`, `app-events.jsonl`, both server logs, `room-social.mp4`, `poster.png`, and 18 screenshots from the live run). The rendered design reference frames are in [`docs/design/room-social/`](docs/design/room-social/).
+
 ## Development
 
 ```sh
-pnpm test        # Vitest: protocol validation, API handlers, log redaction
-pnpm typecheck   # tsc --noEmit
-pnpm build       # Next.js production build
-pnpm dev         # development server on 127.0.0.1:3001
+pnpm test                 # Vitest: protocol validation, social protocol, API handlers, log redaction
+pnpm typecheck            # tsc --noEmit
+pnpm build                # Next.js production build
+pnpm dev                  # development server on 127.0.0.1:3001
+pnpm record:demo          # recorded two-tab media verification
+pnpm record:room-social   # recorded chat/reactions/hand-raise verification
 ```
 
 ### Tech stack
@@ -264,20 +287,22 @@ pnpm dev         # development server on 127.0.0.1:3001
 src/app/layout.tsx            root layout (Inter, global styles)
 src/app/page.tsx              server component: reads ?room=&name=, renders HomeClient
 src/app/api/*/route.ts        /api/health, /api/token, /api/events handlers (+ JSON 404 catch-all)
-src/app/globals.css           Tailwind v4 theme ("Midnight Indigo" tokens)
-src/shared/protocol.ts        shared join/event shapes, validation, helpers
+src/app/globals.css           Tailwind v4 theme ("Midnight Indigo" tokens) + reaction keyframes
+src/shared/protocol.ts        shared join/event shapes, validation, social data protocol, helpers
 src/server/handlers.ts        framework-free API handler logic (health/token/events)
-src/server/livekit-token.ts   env config and LiveKit token issuance
+src/server/livekit-token.ts   env config and LiveKit token issuance (unchanged by social features)
 src/server/event-log.ts       synchronous append-only JSONL writer
 src/components/HomeClient.tsx lobby <-> room phase switch
-src/components/               Lobby, RoomSession, Tile, Controls, SignalLogPanel, Icon
+src/components/               Lobby, RoomSession, Tile, Controls, SignalLogPanel, ChatDrawer, Roster, Reactions, Icon
 src/components/ui/            shadcn-style Button and Input primitives
 src/lib/signal-logger.ts      local log mirror + ordered POST queue
 src/lib/api.ts                POST /api/token client
 scripts/record-demo.ts        two-tab recorded Playwright run and assertions
-tests/                        Vitest suites
+scripts/record-room-social.ts multi-participant chat/reaction/hand-raise verification run
+tests/                        Vitest suites (including tests/protocol.test.ts social protocol)
 docs/screenshots/             README screenshots (captured from the running app)
-evidence/                     committed snapshots of verified demo runs
+docs/design/room-social/      rendered Sheet design frames for the social UI
+evidence/                     committed snapshots of verified runs (after/, room-social/)
 design/                       design direction frames, previews, and refs
 assets/icon.svg               app icon / favicon
 ```
