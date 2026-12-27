@@ -13,6 +13,8 @@ interface VideoTileProps {
   micMuted: boolean;
   cameraOff: boolean;
   cameraOffLabel?: string;
+  /** Persistent raised-hand badge until the participant lowers their hand. */
+  handRaised?: boolean;
   /** Smaller type for the picture-in-picture tile and grid cells. */
   compact?: boolean;
   className?: string;
@@ -31,6 +33,7 @@ export function VideoTile({
   micMuted,
   cameraOff,
   cameraOffLabel = 'Camera off',
+  handRaised = false,
   compact = false,
   className,
 }: VideoTileProps) {
@@ -91,6 +94,7 @@ export function VideoTile({
       data-identity={identity}
       data-camera-off={cameraOff ? 'true' : 'false'}
       data-muted={micMuted ? 'true' : 'false'}
+      data-hand-raised={handRaised ? 'true' : 'false'}
     >
       <video
         ref={videoRef}
@@ -171,6 +175,20 @@ export function VideoTile({
         >
           <Icon name="micOff" size={compact ? 11 : 13} />
           Muted
+        </span>
+      )}
+
+      {handRaised && (
+        <span
+          className={cn(
+            'absolute z-10 inline-flex items-center gap-1.5 rounded-full bg-[#FBBF24] font-bold text-[#231703] shadow-[0_8px_22px_rgba(0,0,0,0.4)] ring-1 ring-white/30',
+            compact ? 'left-2 top-2 px-2 py-1 text-[9px]' : 'left-3 top-3 px-2.5 py-1.5 text-[11px]',
+          )}
+          data-testid={isLocal ? 'local-hand-badge' : 'remote-hand-badge'}
+          title={`${isLocal ? 'Your' : `${name}'s`} hand is raised`}
+        >
+          <Icon name="hand" size={compact ? 11 : 13} />
+          Hand raised
         </span>
       )}
     </article>

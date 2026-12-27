@@ -13,7 +13,11 @@ export type IconName =
   | 'users'
   | 'arrowRight'
   | 'alert'
-  | 'close';
+  | 'close'
+  | 'chat'
+  | 'smilePlus'
+  | 'hand'
+  | 'send';
 
 interface IconProps extends Omit<SVGProps<SVGSVGElement>, 'name'> {
   name: IconName;
@@ -114,6 +118,31 @@ export function Icon({ name, size = 22, ...rest }: IconProps) {
         <>
           <path d="M6 6l12 12" />
           <path d="M18 6L6 18" />
+        </>
+      )}
+      {name === 'chat' && <path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z" />}
+      {name === 'smilePlus' && (
+        <>
+          <path d="M22 11v1a10 10 0 1 1-9-10" />
+          <path d="M8 14s1.5 2 4 2 4-2 4-2" />
+          <path d="M9 9h.01" />
+          <path d="M15 9h.01" />
+          <path d="M16 5h6" />
+          <path d="M19 2v6" />
+        </>
+      )}
+      {name === 'hand' && (
+        <>
+          <path d="M18 11V6a2 2 0 0 0-4 0" />
+          <path d="M14 10V4a2 2 0 0 0-4 0v2" />
+          <path d="M10 10.5V6a2 2 0 0 0-4 0v8" />
+          <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15" />
+        </>
+      )}
+      {name === 'send' && (
+        <>
+          <path d="M21.5 2.5 10.5 13.5" />
+          <path d="m21.5 2.5-6.8 19-4.2-8-8-4.2z" />
         </>
       )}
     </svg>

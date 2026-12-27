@@ -5,6 +5,7 @@ import {
   Room,
   RoomEvent,
   Track,
+  type DataPacket_Kind,
   type LocalTrackPublication,
   type LocalVideoTrack,
   type Participant,
@@ -15,11 +16,29 @@ import {
   type RemoteVideoTrack,
   type TrackPublication,
 } from 'livekit-client';
-import { roomInviteUrl, type JoinGrant } from '../shared/protocol';
+import {
+  ROOM_DATA_TOPIC,
+  decodeRoomData,
+  encodeRoomData,
+  normalizeChatText,
+  roomInviteUrl,
+  type JoinGrant,
+  type ReactionEmoji,
+  type RoomDataMessage,
+} from '../shared/protocol';
 import { SignalLogger } from '../lib/signal-logger';
 import { Button } from './ui/button';
+import { ChatDrawer, type ChatMessage } from './ChatDrawer';
 import { Controls, type ControlsState } from './Controls';
 import { BrandMark, Icon } from './Icon';
+import {
+  MAX_BURSTS_PER_SENDER,
+  REACTION_BURST_MS,
+  ReactionBursts,
+  ReactionPalette,
+  type ReactionBurst,
+} from './Reactions';
+import { Roster, type RosterParticipant } from './Roster';
 import { SignalLogPanel } from './SignalLogPanel';
 import { ScreenTile, VideoTile } from './Tile';
 
@@ -108,6 +127,17 @@ function publicationMuted(publication: TrackPublication | undefined): boolean {
   return Boolean(publication?.isMuted);
 }
 
+let roomMessageSeq = 0;
+
+function nextRoomMessageId(prefix: 'chat' | 'reaction'): string {
+  roomMessageSeq += 1;
+  const random =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().slice(0, 8)
+      : Math.random().toString(36).slice(2, 10);
+  return `${prefix}-${Date.now().toString(36)}-${roomMessageSeq.toString(36)}-${random}`;
+}
+
 export function RoomSession({ grant, onLeave }: RoomSessionProps) {
   const [room] = useState(
     () =>
@@ -132,9 +162,99 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
   const [mediaReady, setMediaReady] = useState(false);
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   const [focusedShareId, setFocusedShareId] = useState<string | null>(null);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [hands, setHands] = useState<Record<string, boolean>>({});
+  const [bursts, setBursts] = useState<ReactionBurst[]>([]);
+  const [reactionPickerOpen, setReactionPickerOpen] = useState(false);
   const issueSeq = useRef(0);
   const leavingRef = useRef(false);
   const copyTimer = useRef<number | null>(null);
+  const chatOpenRef = useRef(false);
+  const handsRef = useRef<Record<string, boolean>>({});
+  const stageRef = useRef<HTMLElement>(null);
+  const burstTimers = useRef<Map<string, number>>(new Map());
+  const seenChatIds = useRef<Set<string>>(new Set());
+  const seenReactionIds = useRef<Set<string>>(new Set());
+
+  const setChatOpenState = (open: boolean) => {
+    chatOpenRef.current = open;
+    setChatOpen(open);
+    if (open) setUnreadCount(0);
+  };
+
+  const updateHands = (updater: (previous: Record<string, boolean>) => Record<string, boolean>) => {
+    const next = updater(handsRef.current);
+    handsRef.current = next;
+    setHands(next);
+  };
+
+  const publishRoomData = async (message: RoomDataMessage, destinationIdentities?: string[]) => {
+    try {
+      await room.localParticipant.publishData(encodeRoomData(message), {
+        reliable: true,
+        topic: ROOM_DATA_TOPIC,
+        ...(destinationIdentities && destinationIdentities.length > 0 ? { destinationIdentities } : {}),
+      });
+    } catch (error) {
+      console.warn('[looma] could not publish room data:', error);
+    }
+  };
+
+  const burstAnchor = (identity: string, own: boolean): { xPct: number; yPct: number } => {
+    const stage = stageRef.current;
+    if (!stage) return { xPct: 50, yPct: 40 };
+    const stageRect = stage.getBoundingClientRect();
+    if (stageRect.width <= 0 || stageRect.height <= 0) return { xPct: 50, yPct: 40 };
+    const selector = own
+      ? '[data-testid="local-tile"]'
+      : `[data-testid="remote-tile"][data-identity="${identity}"]`;
+    const tile =
+      stage.querySelector<HTMLElement>(selector) ??
+      stage.querySelector<HTMLElement>('[data-testid="remote-tile"], [data-testid="local-tile"]');
+    if (!tile) return { xPct: 50, yPct: 40 };
+    const rect = tile.getBoundingClientRect();
+    const x = Math.min(
+      Math.max(rect.left - stageRect.left + rect.width / 2, 64),
+      Math.max(stageRect.width - 64, 64),
+    );
+    const y = Math.min(
+      Math.max(rect.top - stageRect.top + rect.height * 0.34, 54),
+      Math.max(stageRect.height - 54, 54),
+    );
+    return { xPct: (x / stageRect.width) * 100, yPct: (y / stageRect.height) * 100 };
+  };
+
+  const addBurst = (
+    id: string,
+    emoji: ReactionEmoji,
+    sender: { identity: string; name: string },
+    own: boolean,
+  ) => {
+    const position = burstAnchor(sender.identity, own);
+    const burst: ReactionBurst = {
+      id,
+      emoji,
+      senderIdentity: sender.identity,
+      senderName: sender.name,
+      own,
+      ...position,
+    };
+    setBursts((previous) => {
+      const sameSender = previous.filter((item) => item.senderIdentity === sender.identity);
+      const kept =
+        sameSender.length >= MAX_BURSTS_PER_SENDER
+          ? previous.filter((item) => item.id !== sameSender[0]?.id)
+          : previous;
+      return [...kept, burst];
+    });
+    const timer = window.setTimeout(() => {
+      burstTimers.current.delete(id);
+      setBursts((previous) => previous.filter((item) => item.id !== id));
+    }, REACTION_BURST_MS);
+    burstTimers.current.set(id, timer);
+  };
 
   function addIssue(context: string, error: unknown) {
     const message = describeIssue(context, error);
@@ -230,21 +350,105 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
       bump();
     };
 
+    const sendHandSnapshot = (destinationIdentities?: string[]) => {
+      const raised = Object.entries(handsRef.current)
+        .filter(([, isRaised]) => isRaised)
+        .map(([identity, isRaised]) => ({ identity, raised: isRaised }));
+      const snapshot: RoomDataMessage = { kind: 'hand.state', hands: raised };
+      void publishRoomData(snapshot, destinationIdentities);
+    };
+
     const onParticipantConnected = (participant: RemoteParticipant) => {
       if (disposed) return;
       bump();
       logRemoteJoined(participant);
+      // Replay raised hands to the late joiner (they missed earlier hand packets).
+      sendHandSnapshot([participant.identity]);
     };
 
     const onParticipantDisconnected = (participant: RemoteParticipant) => {
       if (disposed) return;
       bump();
       loggedRemoteJoins.delete(participant.identity);
+      updateHands((previous) => {
+        if (!(participant.identity in previous)) return previous;
+        const next = { ...previous };
+        delete next[participant.identity];
+        return next;
+      });
+      setBursts((previous) => previous.filter((item) => item.senderIdentity !== participant.identity));
       logger.log(
         'participant.left',
         { identity: participant.identity, remote: true },
         actorOf(participant),
       );
+    };
+
+    const onDataReceived = (
+      payload: Uint8Array,
+      participant?: RemoteParticipant,
+      _kind?: DataPacket_Kind,
+      topic?: string,
+    ) => {
+      if (disposed) return;
+      if (topic !== undefined && topic !== ROOM_DATA_TOPIC) return;
+      if (!participant) return;
+      const actor = actorOf(participant);
+      if (actor.identity === room.localParticipant.identity) return;
+      const message = decodeRoomData(payload);
+      if (!message) return;
+      switch (message.kind) {
+        case 'chat': {
+          if (seenChatIds.current.has(message.id)) return;
+          seenChatIds.current.add(message.id);
+          setMessages((previous) =>
+            [
+              ...previous,
+              {
+                id: message.id,
+                senderIdentity: actor.identity,
+                senderName: actor.name,
+                text: message.text,
+                ts: message.ts,
+                own: false,
+              },
+            ].slice(-200),
+          );
+          if (!chatOpenRef.current) setUnreadCount((count) => Math.min(99, count + 1));
+          logger.log('chat.message', { id: message.id, text: message.text }, actor);
+          break;
+        }
+        case 'reaction': {
+          if (seenReactionIds.current.has(message.id)) return;
+          seenReactionIds.current.add(message.id);
+          addBurst(message.id, message.emoji, actor, false);
+          logger.log('reaction.sent', { id: message.id, emoji: message.emoji }, actor);
+          break;
+        }
+        case 'hand': {
+          updateHands((previous) => {
+            const next = { ...previous };
+            if (message.raised) next[actor.identity] = true;
+            else delete next[actor.identity];
+            return next;
+          });
+          logger.log(message.raised ? 'hand.raised' : 'hand.lowered', { raised: message.raised }, actor);
+          break;
+        }
+        case 'hand.state': {
+          updateHands((previous) => {
+            const next = { ...previous };
+            for (const entry of message.hands) {
+              if (entry.identity === room.localParticipant.identity) continue;
+              if (entry.raised) next[entry.identity] = true;
+              else delete next[entry.identity];
+            }
+            return next;
+          });
+          break;
+        }
+      }
+      bump();
     };
 
     const onLocalTrackPublished = (publication: LocalTrackPublication) => {
@@ -374,6 +578,7 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
       .on(RoomEvent.TrackSubscriptionFailed, onTrackSubscriptionFailed)
       .on(RoomEvent.MediaDevicesError, onMediaDevicesError)
       .on(RoomEvent.Disconnected, onDisconnected)
+      .on(RoomEvent.DataReceived, onDataReceived)
       .on(RoomEvent.ActiveSpeakersChanged, () => bump());
 
     const connect = async () => {
@@ -413,6 +618,8 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
   useEffect(() => {
     return () => {
       if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+      for (const timer of burstTimers.current.values()) window.clearTimeout(timer);
+      burstTimers.current.clear();
     };
   }, []);
 
@@ -435,6 +642,82 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
     setScreenPending(true);
     await updateScreenShare(!room.localParticipant.isScreenShareEnabled);
     setScreenPending(false);
+  };
+
+  const socialReady = connState === ConnectionState.Connected && !leaving;
+
+  const handleToggleChat = () => {
+    setReactionPickerOpen(false);
+    setChatOpenState(!chatOpenRef.current);
+  };
+
+  const handleCloseChat = () => setChatOpenState(false);
+
+  const handleSendChat = (rawText: string): boolean => {
+    if (!socialReady) return false;
+    const text = normalizeChatText(rawText);
+    if (text === null) return false;
+    const message: RoomDataMessage = {
+      kind: 'chat',
+      id: nextRoomMessageId('chat'),
+      text,
+      ts: Date.now(),
+    };
+    if (seenChatIds.current.has(message.id)) return false;
+    seenChatIds.current.add(message.id);
+    setMessages((previous) =>
+      [
+        ...previous,
+        {
+          id: message.id,
+          senderIdentity: grant.identity,
+          senderName: grant.name,
+          text,
+          ts: message.ts,
+          own: true,
+        },
+      ].slice(-200),
+    );
+    logger.log('chat.message', { id: message.id, text });
+    void publishRoomData(message);
+    return true;
+  };
+
+  const handleToggleReactions = () => {
+    if (!socialReady) {
+      setReactionPickerOpen(false);
+      return;
+    }
+    setReactionPickerOpen((previous) => !previous);
+  };
+
+  const handleReact = (emoji: ReactionEmoji) => {
+    setReactionPickerOpen(false);
+    if (!socialReady) return;
+    const message: RoomDataMessage = {
+      kind: 'reaction',
+      id: nextRoomMessageId('reaction'),
+      emoji,
+      ts: Date.now(),
+    };
+    if (seenReactionIds.current.has(message.id)) return;
+    seenReactionIds.current.add(message.id);
+    addBurst(message.id, emoji, { identity: grant.identity, name: grant.name }, true);
+    logger.log('reaction.sent', { id: message.id, emoji });
+    void publishRoomData(message);
+  };
+
+  const handleToggleHand = () => {
+    if (!socialReady) return;
+    const nextRaised = !handsRef.current[grant.identity];
+    updateHands((previous) => {
+      const next = { ...previous };
+      if (nextRaised) next[grant.identity] = true;
+      else delete next[grant.identity];
+      return next;
+    });
+    logger.log(nextRaised ? 'hand.raised' : 'hand.lowered', { raised: nextRaised });
+    void publishRoomData({ kind: 'hand', raised: nextRaised, ts: Date.now() });
   };
 
   const handleLeave = async () => {
@@ -507,6 +790,23 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
     localCameraPublication || connState === ConnectionState.Disconnected ? 'Camera off' : 'Starting camera';
   const participantCount = 1 + remotes.length;
   const useGrid = remotes.length > 1;
+  const localHandRaised = Boolean(hands[grant.identity]);
+  const roster: RosterParticipant[] = [
+    {
+      identity: grant.identity,
+      name: grant.name,
+      isLocal: true,
+      micMuted: publicationMuted(localMicPublication),
+      handRaised: localHandRaised,
+    },
+    ...remotes.map((participant) => ({
+      identity: participant.identity,
+      name: participant.name || participant.identity,
+      isLocal: false,
+      micMuted: publicationMuted(participant.getTrackPublication(Track.Source.Microphone)),
+      handRaised: Boolean(hands[participant.identity]),
+    })),
+  ];
   const focusedShare =
     focusedShareId === null ? null : (shares.find((share) => share.identity === focusedShareId) ?? null);
   const focusActive = focusedShare !== null && shares.length > 1;
@@ -524,6 +824,13 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
+      setReactionPickerOpen(false);
+      if (chatOpenRef.current) {
+        chatOpenRef.current = false;
+        setChatOpen(false);
+        setFocusedShareId(null);
+        return;
+      }
       const target = event.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
       setFocusedShareId(null);
@@ -531,6 +838,20 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
+
+  useEffect(() => {
+    if (!reactionPickerOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (!target) return;
+      if (target.closest('[data-testid="reaction-palette"]') || target.closest('[data-testid="react-button"]')) {
+        return;
+      }
+      setReactionPickerOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => document.removeEventListener('pointerdown', onPointerDown);
+  }, [reactionPickerOpen]);
 
   const toggleFocusedShare = (identity: string) => {
     setFocusedShareId((previous) => (previous === identity ? null : identity));
@@ -619,6 +940,7 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
 
       <main className="flex min-h-0 flex-1 flex-col gap-3 p-3 lg:grid lg:grid-cols-[minmax(0,1fr)_320px] lg:gap-4 lg:p-[18px]">
         <section
+          ref={stageRef}
           className="relative min-h-[240px] shrink-0 overflow-hidden rounded-[18px] border border-white/10 bg-[linear-gradient(160deg,#3D465E_0%,#1E242F_55%,#12161D_100%)] lg:min-h-0"
           aria-label="Video stage"
         >
@@ -755,6 +1077,7 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
                     micMuted={publicationMuted(localMicPublication)}
                     cameraOff={localCameraOff}
                     cameraOffLabel={localCameraOffLabel}
+                    handRaised={localHandRaised}
                     compact
                   />
                 </div>
@@ -775,6 +1098,7 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
                         audioTrack={remoteAudioTrack(participant)}
                         micMuted={publicationMuted(microphonePublication)}
                         cameraOff={!videoTrack}
+                        handRaised={Boolean(hands[participant.identity])}
                         compact
                       />
                     </div>
@@ -805,6 +1129,7 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
                   audioTrack={remoteAudioTrack(participant)}
                   micMuted={publicationMuted(microphonePublication)}
                   cameraOff={!videoTrack}
+                  handRaised={Boolean(hands[participant.identity])}
                   compact={useGrid && index > 0}
                   className={
                     useGrid
@@ -826,6 +1151,7 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
                 micMuted={publicationMuted(localMicPublication)}
                 cameraOff={localCameraOff}
                 cameraOffLabel={localCameraOffLabel}
+                handRaised={localHandRaised}
                 compact
                 className="rounded-[14px]"
               />
@@ -833,7 +1159,11 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
           </div>
 
           {!useGrid && (
-            <div className="absolute bottom-4 right-4 z-10 h-[120px] w-[190px] overflow-hidden rounded-[14px] border-2 border-white/40 shadow-[0_14px_30px_rgba(0,0,0,0.4)] max-lg:h-[84px] max-lg:w-[128px]">
+            <div
+              className={`absolute bottom-4 right-4 z-10 h-[120px] w-[190px] overflow-hidden rounded-[14px] border-2 border-white/40 shadow-[0_14px_30px_rgba(0,0,0,0.4)] max-lg:h-[84px] max-lg:w-[128px] ${
+                chatOpen ? 'lg:right-[386px]' : ''
+              }`}
+            >
               <VideoTile
                 role="local"
                 name={grant.name}
@@ -842,31 +1172,56 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
                 micMuted={publicationMuted(localMicPublication)}
                 cameraOff={localCameraOff}
                 cameraOffLabel={localCameraOffLabel}
+                handRaised={localHandRaised}
                 compact
               />
             </div>
           )}
             </>
           )}
+
+          {chatOpen && (
+            <ChatDrawer
+              messages={messages}
+              disabled={!socialReady}
+              onSend={handleSendChat}
+              onClose={handleCloseChat}
+            />
+          )}
+          <ReactionBursts bursts={bursts} />
         </section>
 
-        <SignalLogPanel entries={entries} />
+        <div className="flex min-h-0 flex-col gap-3 lg:h-full" data-testid="right-rail">
+          <Roster participants={roster} />
+          <SignalLogPanel entries={entries} />
+        </div>
       </main>
 
-      <Controls
-        state={controlsState}
-        micEnabled={micEnabled}
-        cameraEnabled={cameraEnabled}
-        screenSharing={screenSharing}
-        micPending={micPending}
-        cameraPending={cameraPending}
-        screenPending={screenPending}
-        leaving={leaving}
-        onToggleMic={() => void handleToggleMic()}
-        onToggleCamera={() => void handleToggleCamera()}
-        onToggleScreenShare={() => void handleToggleScreenShare()}
-        onLeave={() => void handleLeave()}
-      />
+      <div className="relative flex-none" data-testid="controls-dock">
+        {reactionPickerOpen && <ReactionPalette onReact={handleReact} />}
+        <Controls
+          state={controlsState}
+          micEnabled={micEnabled}
+          cameraEnabled={cameraEnabled}
+          screenSharing={screenSharing}
+          micPending={micPending}
+          cameraPending={cameraPending}
+          screenPending={screenPending}
+          leaving={leaving}
+          socialReady={socialReady}
+          chatOpen={chatOpen}
+          unreadCount={unreadCount}
+          reactionPickerOpen={reactionPickerOpen}
+          handRaised={localHandRaised}
+          onToggleMic={() => void handleToggleMic()}
+          onToggleCamera={() => void handleToggleCamera()}
+          onToggleScreenShare={() => void handleToggleScreenShare()}
+          onToggleChat={handleToggleChat}
+          onToggleReactions={handleToggleReactions}
+          onToggleHand={handleToggleHand}
+          onLeave={() => void handleLeave()}
+        />
+      </div>
     </div>
   );
 }

@@ -54,6 +54,14 @@ function describe(entry: SignalEvent): string {
       return `failed: ${value('errorName') || value('errorMessage') || 'unknown'}`;
     case 'media.error':
       return `${value('context')}: ${value('errorMessage') || value('errorName')}`;
+    case 'chat.message':
+      return value('text');
+    case 'reaction.sent':
+      return `${value('emoji')} emoji burst`;
+    case 'hand.raised':
+      return 'raised hand · persistent badge';
+    case 'hand.lowered':
+      return 'lowered hand';
     case 'room.left':
       return 'left the room';
     default:
@@ -61,11 +69,12 @@ function describe(entry: SignalEvent): string {
   }
 }
 
-type Family = 'error' | 'media' | 'room' | 'track';
+type Family = 'error' | 'media' | 'room' | 'track' | 'social';
 
 function familyOf(type: string): Family {
   if (type.endsWith('_failed') || type === 'media.error') return 'error';
   if (type.startsWith('media.')) return 'media';
+  if (type.startsWith('chat.') || type.startsWith('reaction.') || type.startsWith('hand.')) return 'social';
   if (type.startsWith('connection.') || type.startsWith('participant.') || type === 'room.left') return 'room';
   return 'track';
 }
@@ -75,6 +84,7 @@ const FAMILY_DOT: Record<Family, string> = {
   media: 'bg-[#22C55E]',
   room: 'bg-[#818CF8]',
   track: 'bg-[#6366F1]',
+  social: 'bg-[#FBBF24]',
 };
 
 const FAMILY_TYPE: Record<Family, string> = {
@@ -82,6 +92,7 @@ const FAMILY_TYPE: Record<Family, string> = {
   media: 'text-emerald-300',
   room: 'text-[#A5B4FC]',
   track: 'text-[#A5B4FC]',
+  social: 'text-[#FDE68A]',
 };
 
 export function SignalLogPanel({ entries }: SignalLogPanelProps) {
@@ -95,7 +106,7 @@ export function SignalLogPanel({ entries }: SignalLogPanelProps) {
 
   return (
     <aside
-      className="log-scroll flex min-h-0 flex-col rounded-[18px] border border-white/10 bg-[#12161E] p-[18px] max-lg:max-h-[300px] lg:h-full"
+      className="log-scroll flex min-h-0 flex-col rounded-[18px] border border-white/10 bg-[#12161E] p-[18px] max-lg:max-h-[300px] lg:flex-1"
       data-testid="log-panel"
       aria-label="Signaling log"
     >

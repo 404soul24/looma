@@ -12,9 +12,17 @@ interface ControlsProps {
   cameraPending: boolean;
   screenPending: boolean;
   leaving: boolean;
+  socialReady: boolean;
+  chatOpen: boolean;
+  unreadCount: number;
+  reactionPickerOpen: boolean;
+  handRaised: boolean;
   onToggleMic: () => void;
   onToggleCamera: () => void;
   onToggleScreenShare: () => void;
+  onToggleChat: () => void;
+  onToggleReactions: () => void;
+  onToggleHand: () => void;
   onLeave: () => void;
 }
 
@@ -36,9 +44,17 @@ export function Controls({
   cameraPending,
   screenPending,
   leaving,
+  socialReady,
+  chatOpen,
+  unreadCount,
+  reactionPickerOpen,
+  handRaised,
   onToggleMic,
   onToggleCamera,
   onToggleScreenShare,
+  onToggleChat,
+  onToggleReactions,
+  onToggleHand,
   onLeave,
 }: ControlsProps) {
   const ready = state === 'ready';
@@ -68,10 +84,17 @@ export function Controls({
           : 'Share screen';
   const micIcon = state === 'unavailable' || (ready && !micEnabled) ? 'micOff' : 'mic';
   const cameraIcon = state === 'unavailable' || (ready && !cameraEnabled) ? 'videoOff' : 'video';
+  const socialDisabled = !socialReady || leaving;
+  const chatLabel = chatOpen
+    ? 'Close chat'
+    : unreadCount > 0
+      ? `Open chat, ${unreadCount} unread`
+      : 'Open chat';
+  const handLabel = handRaised ? 'Lower hand' : 'Raise hand';
 
   return (
     <footer className="flex flex-none justify-center px-3 pb-4 pt-1 lg:pb-5" aria-label="Call controls">
-      <div className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-[#12161E]/95 p-1.5 shadow-[0_16px_36px_rgba(0,0,0,0.35)] backdrop-blur">
+      <div className="flex max-w-full flex-wrap items-center justify-center gap-1 rounded-[26px] border border-white/10 bg-[#12161E]/95 p-1.5 shadow-[0_16px_36px_rgba(0,0,0,0.35)] backdrop-blur">
         <Button
           variant={ready && !micEnabled ? 'off' : 'ghost'}
           size="pill"
@@ -115,6 +138,68 @@ export function Controls({
             full={screenLabel}
             short={screenSharing ? 'Stop sharing' : screenPending ? 'Starting…' : 'Share screen'}
           />
+        </Button>
+
+        <span className="mx-1 h-5 w-px bg-white/10" aria-hidden="true" />
+
+        <Button
+          variant={chatOpen ? 'default' : 'ghost'}
+          size="pill"
+          className="relative"
+          data-testid="chat-toggle-button"
+          data-state={chatOpen ? 'open' : 'closed'}
+          aria-pressed={chatOpen}
+          aria-expanded={chatOpen}
+          aria-controls="room-chat-drawer"
+          aria-label={chatLabel}
+          onClick={onToggleChat}
+          disabled={socialDisabled}
+        >
+          <Icon name="chat" size={17} />
+          <ControlLabel full="Chat" short="Chat" />
+          {unreadCount > 0 && !chatOpen && (
+            <span
+              className="absolute -right-0.5 -top-0.5 inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full border-2 border-[#0A0D12] bg-[#FBBF24] px-1 text-[10px] leading-none font-extrabold text-[#231703]"
+              data-testid="chat-unread-badge"
+              aria-hidden="true"
+            >
+              {unreadCount > 99 ? '99+' : unreadCount}
+            </span>
+          )}
+        </Button>
+
+        <Button
+          variant={reactionPickerOpen ? 'default' : 'ghost'}
+          size="pill"
+          data-testid="react-button"
+          data-state={reactionPickerOpen ? 'open' : 'closed'}
+          aria-pressed={reactionPickerOpen}
+          aria-expanded={reactionPickerOpen}
+          aria-label={reactionPickerOpen ? 'Close quick reactions' : 'Quick reactions'}
+          onClick={onToggleReactions}
+          disabled={socialDisabled}
+        >
+          <Icon name="smilePlus" size={17} />
+          <ControlLabel full="React" short="React" />
+        </Button>
+
+        <Button
+          variant="ghost"
+          size="pill"
+          className={
+            handRaised
+              ? 'border border-[#FBBF24]/45 bg-[#FBBF24]/15 text-[#FDE68A] hover:bg-[#FBBF24]/25'
+              : undefined
+          }
+          data-testid="hand-button"
+          data-state={handRaised ? 'raised' : 'idle'}
+          aria-pressed={handRaised}
+          aria-label={handLabel}
+          onClick={onToggleHand}
+          disabled={socialDisabled}
+        >
+          <Icon name="hand" size={17} />
+          <ControlLabel full={handLabel} short={handRaised ? 'Lower' : 'Raise'} />
         </Button>
 
         <span className="mx-1 h-5 w-px bg-white/10" aria-hidden="true" />
