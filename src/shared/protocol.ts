@@ -9,6 +9,14 @@ export const ROOM_SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,47}$/;
 export const MAX_NAME_LENGTH = 32;
 export const TOKEN_TTL_SECONDS = 2 * 60 * 60;
 
+/** Reliable LiveKit data-channel topic for ephemeral in-room social traffic. */
+export const ROOM_DATA_TOPIC = 'looma.room';
+export const MAX_CHAT_LENGTH = 500;
+export const MAX_ROOM_MESSAGE_BYTES = 8192;
+export const MAX_HAND_STATE_ENTRIES = 200;
+export const REACTION_EMOJIS = ['👍', '🎉', '❤️', '😂', '👏', '🙌'] as const;
+export type ReactionEmoji = (typeof REACTION_EMOJIS)[number];
+
 export interface JoinInput {
   room: string;
   name: string;
@@ -60,6 +68,10 @@ export const CLIENT_EVENT_TYPES = [
   'media.screen_failed',
   'media.screen_cancelled',
   'media.error',
+  'chat.message',
+  'reaction.sent',
+  'hand.raised',
+  'hand.lowered',
   'room.left',
 ] as const;
 
@@ -151,6 +163,95 @@ export function validateClientEvent(input: unknown): ValidationResult<ValidatedC
       detail: JSON.parse(detailJson) as Record<string, unknown>,
     },
   };
+}
+
+/**
+ * Room social traffic carried on the existing `canPublishData` grant.
+ * Sender identity and display name always come from the LiveKit participant,
+ * never from these payloads.
+ */
+export type RoomDataMessage =
+  | { kind: 'chat'; id: string; text: string; ts: number }
+  | { kind: 'reaction'; id: string; emoji: ReactionEmoji; ts: number }
+  | { kind: 'hand'; raised: boolean; ts: number }
+  | { kind: 'hand.state'; hands: Array<{ identity: string; raised: boolean }> };
+
+const REACTION_EMOJI_SET: ReadonlySet<string> = new Set(REACTION_EMOJIS);
+const ROOM_MESSAGE_ID = /^[A-Za-z0-9._:-]{1,80}$/;
+const MAX_RAW_CHAT_INPUT = 4000;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function validMessageId(value: unknown): value is string {
+  return typeof value === 'string' && ROOM_MESSAGE_ID.test(value);
+}
+
+function validTimestamp(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0;
+}
+
+/** Trim, collapse any line breaks/tabs to single spaces, and enforce 1-500 chars. */
+export function normalizeChatText(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length > MAX_RAW_CHAT_INPUT) return null;
+  const text = value.replace(/\s+/g, ' ').trim();
+  const length = Array.from(text).length;
+  if (length === 0 || length > MAX_CHAT_LENGTH) return null;
+  return text;
+}
+
+export function parseRoomData(input: unknown): RoomDataMessage | null {
+  if (!isPlainObject(input)) return null;
+  switch (input.kind) {
+    case 'chat': {
+      const text = normalizeChatText(input.text);
+      if (text === null || !validMessageId(input.id) || !validTimestamp(input.ts)) return null;
+      return { kind: 'chat', id: input.id, text, ts: input.ts };
+    }
+    case 'reaction': {
+      if (typeof input.emoji !== 'string' || !REACTION_EMOJI_SET.has(input.emoji)) return null;
+      if (!validMessageId(input.id) || !validTimestamp(input.ts)) return null;
+      return { kind: 'reaction', id: input.id, emoji: input.emoji as ReactionEmoji, ts: input.ts };
+    }
+    case 'hand': {
+      if (typeof input.raised !== 'boolean' || !validTimestamp(input.ts)) return null;
+      return { kind: 'hand', raised: input.raised, ts: input.ts };
+    }
+    case 'hand.state': {
+      if (!Array.isArray(input.hands)) return null;
+      const hands: Array<{ identity: string; raised: boolean }> = [];
+      for (const entry of input.hands.slice(0, MAX_HAND_STATE_ENTRIES)) {
+        if (!isPlainObject(entry)) continue;
+        if (typeof entry.identity !== 'string') continue;
+        const identity = entry.identity.trim();
+        if (identity.length === 0 || identity.length > 80 || CONTROL_CHARS.test(identity)) continue;
+        if (typeof entry.raised !== 'boolean') continue;
+        hands.push({ identity, raised: entry.raised });
+      }
+      return { kind: 'hand.state', hands };
+    }
+    default:
+      return null;
+  }
+}
+
+const roomDataEncoder = new TextEncoder();
+const roomDataDecoder = new TextDecoder();
+
+export function encodeRoomData(message: RoomDataMessage): Uint8Array<ArrayBuffer> {
+  return roomDataEncoder.encode(JSON.stringify(message));
+}
+
+export function decodeRoomData(payload: Uint8Array): RoomDataMessage | null {
+  if (!(payload instanceof Uint8Array) || payload.byteLength === 0 || payload.byteLength > MAX_ROOM_MESSAGE_BYTES) {
+    return null;
+  }
+  try {
+    return parseRoomData(JSON.parse(roomDataDecoder.decode(payload)));
+  } catch {
+    return null;
+  }
 }
 
 /** Build initials for a camera-off tile (first letters of up to two words). */
