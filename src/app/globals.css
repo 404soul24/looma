@@ -41,6 +41,30 @@
     background: rgba(255, 255, 255, 0.18);
     border-radius: 999px;
   }
+
+  .dock-kbd::after {
+    content: attr(data-key);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 18px;
+    margin-left: 2px;
+    padding: 0 4px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 5px;
+    background: rgba(255, 255, 255, 0.06);
+    color: #a1a1aa;
+    font-size: 9px;
+    line-height: 1;
+    font-weight: 800;
+  }
+
+  @media (min-width: 1180px) {
+    .dock-kbd::after {
+      display: inline-flex;
+    }
+  }
 }
 
 /* Quick reaction bursts: pop, float, fade, then removed by a 2400ms timer. */
@@ -126,6 +150,70 @@
 
 .reaction-spark {
   animation: reaction-spark 2400ms ease-out both;
+}
+
+/* Active-speaker ring: readable on camera-off and muted tiles. */
+@keyframes speaking-glow {
+  0%,
+  100% {
+    border-color: #a5b4fc;
+    box-shadow:
+      inset 0 0 0 1px rgba(255, 255, 255, 0.16),
+      inset 0 0 18px rgba(99, 102, 241, 0.3);
+  }
+  50% {
+    border-color: #e0e7ff;
+    box-shadow:
+      inset 0 0 0 1px rgba(255, 255, 255, 0.22),
+      inset 0 0 26px rgba(99, 102, 241, 0.45);
+  }
+}
+
+.speaking-ring {
+  border: 3px solid #a5b4fc;
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.16),
+    inset 0 0 18px rgba(99, 102, 241, 0.3);
+  animation: speaking-glow 1400ms ease-in-out infinite;
+}
+
+@keyframes speaking-bar {
+  0%,
+  100% {
+    transform: scaleY(0.35);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.speaking-bars > span {
+  display: block;
+  width: 2px;
+  height: 100%;
+  border-radius: 999px;
+  background: #a5b4fc;
+  transform-origin: bottom;
+  animation: speaking-bar 700ms ease-in-out infinite;
+}
+
+.speaking-bars > span:nth-child(2) {
+  animation-delay: 140ms;
+}
+
+.speaking-bars > span:nth-child(3) {
+  animation-delay: 280ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .speaking-ring {
+    animation: none;
+  }
+
+  .speaking-bars > span {
+    animation: none;
+    transform: scaleY(0.75);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

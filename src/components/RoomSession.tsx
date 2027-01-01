@@ -6,6 +6,7 @@ import {
   RoomEvent,
   Track,
   type DataPacket_Kind,
+  type LocalAudioTrack,
   type LocalTrackPublication,
   type LocalVideoTrack,
   type Participant,
@@ -27,7 +28,26 @@ import {
   type RoomDataMessage,
 } from '../shared/protocol';
 import { SignalLogger } from '../lib/signal-logger';
+import {
+  isPushToTalkKey,
+  orderWithFeatured,
+  pickFloatingIdentity,
+  rankedActiveSpeakers,
+  resolveShortcut,
+} from '../lib/call-controls';
+import { supportsSpeakerSelection } from '../lib/media-devices';
+import {
+  audioCaptureOptions,
+  cleanDeviceId,
+  readCallPreferences,
+  videoCaptureOptions,
+  writeCallPreferences,
+  type CallPreferences,
+  type DeviceSelection,
+} from '../lib/media-preferences';
+import { useMediaDevices } from '../lib/use-media-devices';
 import { Button } from './ui/button';
+import { CallSettingsSheet } from './CallSettingsSheet';
 import { ChatDrawer, type ChatMessage } from './ChatDrawer';
 import { Controls, type ControlsState } from './Controls';
 import { BrandMark, Icon } from './Icon';
@@ -45,6 +65,7 @@ import { ScreenTile, VideoTile } from './Tile';
 interface RoomSessionProps {
   grant: JoinGrant;
   onLeave: () => void;
+  initialDevices?: DeviceSelection;
 }
 
 interface RoomIssue {
@@ -83,7 +104,9 @@ function describeIssue(context: string, error: unknown): string {
         ? 'camera'
         : context === 'screen'
           ? 'screen'
-          : 'device';
+          : context === 'speaker'
+            ? 'speaker'
+            : 'device';
   switch (errorName) {
     case 'NotAllowedError':
     case 'SecurityError':
@@ -129,6 +152,10 @@ function publicationMuted(publication: TrackPublication | undefined): boolean {
 
 let roomMessageSeq = 0;
 
+type GridStageItem =
+  | { kind: 'remote'; participant: RemoteParticipant }
+  | { kind: 'local' };
+
 function nextRoomMessageId(prefix: 'chat' | 'reaction'): string {
   roomMessageSeq += 1;
   const random =
@@ -138,7 +165,7 @@ function nextRoomMessageId(prefix: 'chat' | 'reaction'): string {
   return `${prefix}-${Date.now().toString(36)}-${roomMessageSeq.toString(36)}-${random}`;
 }
 
-export function RoomSession({ grant, onLeave }: RoomSessionProps) {
+export function RoomSession({ grant, onLeave, initialDevices }: RoomSessionProps) {
   const [room] = useState(
     () =>
       new Room({
@@ -177,6 +204,43 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
   const burstTimers = useRef<Map<string, number>>(new Map());
   const seenChatIds = useRef<Set<string>>(new Set());
   const seenReactionIds = useRef<Set<string>>(new Set());
+
+  const preferencesRef = useRef<CallPreferences | null>(null);
+  if (!preferencesRef.current) preferencesRef.current = readCallPreferences();
+  const [floatActiveSpeaker, setFloatActiveSpeaker] = useState(preferencesRef.current.floatActiveSpeaker);
+  const floatActiveSpeakerRef = useRef(floatActiveSpeaker);
+  floatActiveSpeakerRef.current = floatActiveSpeaker;
+  const [noiseSuppression, setNoiseSuppression] = useState(preferencesRef.current.noiseSuppression);
+  const noiseSuppressionRef = useRef(noiseSuppression);
+  noiseSuppressionRef.current = noiseSuppression;
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const settingsOpenRef = useRef(false);
+  settingsOpenRef.current = settingsOpen;
+  const [devicePending, setDevicePending] = useState<MediaDeviceKind | null>(null);
+  const devicePendingRef = useRef(false);
+  const [noisePending, setNoisePending] = useState(false);
+  const noisePendingRef = useRef(false);
+  const [micId, setMicId] = useState(() => cleanDeviceId(initialDevices?.microphoneId) ?? '');
+  const micIdRef = useRef(micId);
+  micIdRef.current = micId;
+  const [cameraId, setCameraId] = useState(() => cleanDeviceId(initialDevices?.cameraId) ?? '');
+  const cameraIdRef = useRef(cameraId);
+  cameraIdRef.current = cameraId;
+  const [speakerId, setSpeakerId] = useState(() => cleanDeviceId(initialDevices?.speakerId) ?? '');
+  const speakerIdRef = useRef(speakerId);
+  speakerIdRef.current = speakerId;
+  const [pushToTalkActive, setPushToTalkActive] = useState(false);
+  const pttHeldRef = useRef(false);
+  const pttChainRef = useRef<Promise<void>>(Promise.resolve());
+  const [floatedIdentity, setFloatedIdentity] = useState<string | null>(null);
+  const { devices, speakerSelectionSupported, refresh: refreshDevices } = useMediaDevices();
+  const shortcutActionsRef = useRef({
+    toggleMic: () => undefined as void,
+    toggleCamera: () => undefined as void,
+    toggleHand: () => undefined as void,
+    startPushToTalk: () => undefined as void,
+    endPushToTalk: () => undefined as void,
+  });
 
   const setChatOpenState = (open: boolean) => {
     chatOpenRef.current = open;
@@ -258,6 +322,10 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
 
   function addIssue(context: string, error: unknown) {
     const message = describeIssue(context, error);
+    addIssueMessage(message);
+  }
+
+  function addIssueMessage(message: string) {
     setIssues((previous) => {
       if (previous.some((issue) => issue.message === message)) return previous;
       issueSeq.current += 1;
@@ -268,7 +336,8 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
   const updateMicrophone = async (enabled: boolean) => {
     logger.log('media.mute_requested', { source: 'microphone', enabled, muted: !enabled });
     try {
-      await room.localParticipant.setMicrophoneEnabled(enabled);
+      const audioOptions = audioCaptureOptions(noiseSuppressionRef.current, micIdRef.current || undefined);
+      await room.localParticipant.setMicrophoneEnabled(enabled, enabled ? audioOptions : undefined);
       logger.log('media.mute_applied', { source: 'microphone', enabled, muted: !enabled });
     } catch (error) {
       logger.log('media.mute_failed', { source: 'microphone', enabled, ...errorInfo(error) });
@@ -281,7 +350,10 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
   const updateCamera = async (enabled: boolean) => {
     logger.log('media.camera_requested', { source: 'camera', enabled, cameraOff: !enabled });
     try {
-      await room.localParticipant.setCameraEnabled(enabled);
+      await room.localParticipant.setCameraEnabled(
+        enabled,
+        enabled ? videoCaptureOptions(cameraIdRef.current || undefined) : undefined,
+      );
       logger.log('media.camera_applied', { source: 'camera', enabled, cameraOff: !enabled });
     } catch (error) {
       logger.log('media.camera_failed', { source: 'camera', enabled, ...errorInfo(error) });
@@ -593,6 +665,24 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
         // blocks the microphone (and the failure is visible in the log).
         await updateMicrophone(true);
         await updateCamera(true);
+        const initialSpeaker = cleanDeviceId(initialDevices?.speakerId);
+        if (initialSpeaker && supportsSpeakerSelection()) {
+          logger.log('media.device_requested', { kind: 'audiooutput', deviceId: initialSpeaker });
+          try {
+            const applied = await room.switchActiveDevice('audiooutput', initialSpeaker);
+            if (!applied) throw new Error('The selected speaker output did not accept the switch.');
+            setSpeakerId(initialSpeaker);
+            speakerIdRef.current = initialSpeaker;
+            logger.log('media.device_applied', { kind: 'audiooutput', deviceId: initialSpeaker });
+          } catch (error) {
+            logger.log('media.device_failed', {
+              kind: 'audiooutput',
+              deviceId: initialSpeaker,
+              ...errorInfo(error),
+            });
+            addIssue('speaker', error);
+          }
+        }
         if (disposed) return;
         setMediaReady(true);
       } catch (error) {
@@ -625,6 +715,10 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
 
   const handleToggleMic = async () => {
     if (micPending || leaving) return;
+    if (pttHeldRef.current) {
+      pttHeldRef.current = false;
+      setPushToTalkActive(false);
+    }
     setMicPending(true);
     await updateMicrophone(!room.localParticipant.isMicrophoneEnabled);
     setMicPending(false);
@@ -642,6 +736,198 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
     setScreenPending(true);
     await updateScreenShare(!room.localParticipant.isScreenShareEnabled);
     setScreenPending(false);
+  };
+
+  const handleToggleSettings = () => {
+    setReactionPickerOpen(false);
+    setSettingsOpen((previous) => {
+      const next = !previous;
+      settingsOpenRef.current = next;
+      return next;
+    });
+  };
+
+  const handleCloseSettings = () => {
+    settingsOpenRef.current = false;
+    setSettingsOpen(false);
+  };
+
+  const handleToggleFloatSpeaker = () => {
+    const next = !floatActiveSpeakerRef.current;
+    floatActiveSpeakerRef.current = next;
+    setFloatActiveSpeaker(next);
+    writeCallPreferences({ floatActiveSpeaker: next, noiseSuppression: noiseSuppressionRef.current });
+  };
+
+  const handleSelectMic = async (deviceId: string) => {
+    if (!deviceId || devicePendingRef.current || leaving) return;
+    devicePendingRef.current = true;
+    setDevicePending('audioinput');
+    logger.log('media.device_requested', { kind: 'audioinput', deviceId });
+    const previous = micIdRef.current;
+    try {
+      const applied = await room.switchActiveDevice('audioinput', deviceId);
+      if (!applied) throw new Error('The browser could not switch to that microphone.');
+      const publication = room.localParticipant.getTrackPublication(Track.Source.Microphone);
+      const track = publication?.track as LocalAudioTrack | undefined;
+      let reported = deviceId;
+      if (track && !track.isMuted && typeof track.getDeviceId === 'function') {
+        try {
+          reported = (await track.getDeviceId()) || deviceId;
+        } catch {
+          reported = deviceId;
+        }
+      }
+      micIdRef.current = deviceId;
+      setMicId(deviceId);
+      logger.log('media.device_applied', { kind: 'audioinput', deviceId, reportedDeviceId: reported });
+      await refreshDevices();
+    } catch (error) {
+      micIdRef.current = previous;
+      setMicId(previous);
+      logger.log('media.device_failed', { kind: 'audioinput', deviceId, ...errorInfo(error) });
+      addIssue('microphone', error);
+      await refreshDevices();
+    } finally {
+      devicePendingRef.current = false;
+      setDevicePending(null);
+      bump();
+    }
+  };
+
+  const handleSelectCamera = async (deviceId: string) => {
+    if (!deviceId || devicePendingRef.current || leaving) return;
+    devicePendingRef.current = true;
+    setDevicePending('videoinput');
+    logger.log('media.device_requested', { kind: 'videoinput', deviceId });
+    const previous = cameraIdRef.current;
+    try {
+      const applied = await room.switchActiveDevice('videoinput', deviceId);
+      if (!applied) throw new Error('The browser could not switch to that camera.');
+      const publication = room.localParticipant.getTrackPublication(Track.Source.Camera);
+      const track = publication?.track as { isMuted?: boolean; getDeviceId?: () => Promise<string | undefined> } | undefined;
+      let reported = deviceId;
+      if (track && !track.isMuted && typeof track.getDeviceId === 'function') {
+        try {
+          reported = (await track.getDeviceId()) || deviceId;
+        } catch {
+          reported = deviceId;
+        }
+      }
+      cameraIdRef.current = deviceId;
+      setCameraId(deviceId);
+      logger.log('media.device_applied', { kind: 'videoinput', deviceId, reportedDeviceId: reported });
+      await refreshDevices();
+    } catch (error) {
+      cameraIdRef.current = previous;
+      setCameraId(previous);
+      logger.log('media.device_failed', { kind: 'videoinput', deviceId, ...errorInfo(error) });
+      addIssue('camera', error);
+      await refreshDevices();
+    } finally {
+      devicePendingRef.current = false;
+      setDevicePending(null);
+      bump();
+    }
+  };
+
+  const handleSelectSpeaker = async (deviceId: string) => {
+    if (!deviceId || devicePendingRef.current || leaving) return;
+    if (!speakerSelectionSupported) {
+      addIssueMessage('This browser does not let a page choose the speaker output.');
+      return;
+    }
+    devicePendingRef.current = true;
+    setDevicePending('audiooutput');
+    logger.log('media.device_requested', { kind: 'audiooutput', deviceId });
+    const previous = speakerIdRef.current;
+    try {
+      const applied = await room.switchActiveDevice('audiooutput', deviceId);
+      if (!applied) throw new Error('The speaker output did not accept the switch.');
+      speakerIdRef.current = deviceId;
+      setSpeakerId(deviceId);
+      logger.log('media.device_applied', { kind: 'audiooutput', deviceId });
+      await refreshDevices();
+    } catch (error) {
+      speakerIdRef.current = previous;
+      setSpeakerId(previous);
+      logger.log('media.device_failed', { kind: 'audiooutput', deviceId, ...errorInfo(error) });
+      addIssueMessage(
+        `Could not switch the speaker output (${errorInfo(error).errorMessage || errorInfo(error).errorName}). Kept the previous speaker.`,
+      );
+      await refreshDevices();
+    } finally {
+      devicePendingRef.current = false;
+      setDevicePending(null);
+      bump();
+    }
+  };
+
+  const handleToggleNoise = async () => {
+    if (noisePendingRef.current || leaving) return;
+    const previous = noiseSuppressionRef.current;
+    const next = !previous;
+    noisePendingRef.current = true;
+    setNoisePending(true);
+    logger.log('media.noise_requested', { enabled: next });
+    try {
+      const publication = room.localParticipant.getTrackPublication(Track.Source.Microphone);
+      const track = publication?.track as LocalAudioTrack | undefined;
+      if (track && typeof track.applyConstraints === 'function') {
+        await track.applyConstraints({
+          echoCancellation: true,
+          autoGainControl: true,
+          noiseSuppression: next,
+        });
+      }
+      noiseSuppressionRef.current = next;
+      setNoiseSuppression(next);
+      writeCallPreferences({ floatActiveSpeaker: floatActiveSpeakerRef.current, noiseSuppression: next });
+      logger.log('media.noise_applied', { enabled: next, liveTrack: Boolean(track) });
+    } catch (error) {
+      noiseSuppressionRef.current = previous;
+      setNoiseSuppression(previous);
+      const { errorName, errorMessage } = errorInfo(error);
+      logger.log('media.noise_failed', { enabled: next, ...errorInfo(error) });
+      addIssueMessage(
+        `Could not turn ${next ? 'on' : 'off'} noise suppression (${errorMessage || errorName}). Kept it ${previous ? 'on' : 'off'}.`,
+      );
+    } finally {
+      noisePendingRef.current = false;
+      setNoisePending(false);
+      bump();
+    }
+  };
+
+  const startPushToTalk = () => {
+    if (pttHeldRef.current || micPending || leaving || !mediaReady) return;
+    if (room.localParticipant.isMicrophoneEnabled) return;
+    pttHeldRef.current = true;
+    setPushToTalkActive(true);
+    pttChainRef.current = pttChainRef.current
+      .then(async () => {
+        if (!pttHeldRef.current || leavingRef.current) return;
+        setMicPending(true);
+        await updateMicrophone(true);
+        setMicPending(false);
+      })
+      .catch(() => undefined);
+  };
+
+  const endPushToTalk = () => {
+    if (!pttHeldRef.current) return;
+    pttHeldRef.current = false;
+    setPushToTalkActive(false);
+    pttChainRef.current = pttChainRef.current
+      .then(async () => {
+        if (leavingRef.current || pttHeldRef.current) return;
+        if (room.localParticipant.isMicrophoneEnabled) {
+          setMicPending(true);
+          await updateMicrophone(false);
+          setMicPending(false);
+        }
+      })
+      .catch(() => undefined);
   };
 
   const socialReady = connState === ConnectionState.Connected && !leaving;
@@ -723,6 +1009,8 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
   const handleLeave = async () => {
     if (leavingRef.current) return;
     leavingRef.current = true;
+    pttHeldRef.current = false;
+    setPushToTalkActive(false);
     setLeaving(true);
     logger.log('room.left', { identity: grant.identity });
     stopLocalTracks(room);
@@ -791,6 +1079,55 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
   const participantCount = 1 + remotes.length;
   const useGrid = remotes.length > 1;
   const localHandRaised = Boolean(hands[grant.identity]);
+  // LiveKit can briefly keep a just-muted participant in activeSpeakers until
+  // the next server update; never draw the speaking ring or float a muted tile.
+  const mutedIdentities = new Set<string>();
+  if (publicationMuted(localMicPublication)) mutedIdentities.add(grant.identity);
+  for (const participant of remotes) {
+    if (publicationMuted(participant.getTrackPublication(Track.Source.Microphone))) {
+      mutedIdentities.add(participant.identity);
+    }
+  }
+  const speakerLevels = room.activeSpeakers
+    .filter((participant) => !mutedIdentities.has(participant.identity))
+    .map((participant) => ({
+      identity: participant.identity,
+      audioLevel: participant.audioLevel,
+    }));
+  const rankedSpeakers = rankedActiveSpeakers(speakerLevels);
+  const speakingIdentities = new Set(rankedSpeakers.map((speaker) => speaker.identity));
+  const gridCandidateIdentities = [grant.identity, ...remotes.map((participant) => participant.identity)];
+  const gridCandidateKey = gridCandidateIdentities.join('|');
+  const topEligibleSpeaker =
+    floatActiveSpeaker && useGrid
+      ? pickFloatingIdentity(
+          rankedSpeakers,
+          gridCandidateIdentities.map((identity) => ({ identity })),
+        )
+      : null;
+  const baseGridEntries: Array<{ identity: string; item: GridStageItem }> = [
+    ...remotes.map((participant) => ({
+      identity: participant.identity,
+      item: { kind: 'remote' as const, participant },
+    })),
+    { identity: grant.identity, item: { kind: 'local' as const } },
+  ];
+  const orderedStageEntries = useGrid
+    ? orderWithFeatured(baseGridEntries, floatActiveSpeaker ? floatedIdentity : null)
+    : baseGridEntries.filter((entry) => entry.item.kind === 'remote');
+  const featuredIdentity = floatActiveSpeaker && useGrid ? floatedIdentity : null;
+  const floatActiveName = featuredIdentity
+    ? featuredIdentity === grant.identity
+      ? grant.name
+      : (remotes.find((participant) => participant.identity === featuredIdentity)?.name || featuredIdentity)
+    : null;
+  const floatStatus = !floatActiveSpeaker
+    ? 'Off — tiles stay in join order'
+    : !useGrid
+      ? 'On — floats once three or more people are here'
+      : floatActiveName
+        ? `${floatActiveName} is floating in the featured slot`
+        : 'On — the loudest talker takes the featured tile';
   const roster: RosterParticipant[] = [
     {
       identity: grant.identity,
@@ -822,21 +1159,77 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
   }, [focusedShareId, shares]);
 
   useEffect(() => {
+    if (!floatActiveSpeaker || !useGrid) {
+      setFloatedIdentity(null);
+      return;
+    }
+    if (topEligibleSpeaker) {
+      setFloatedIdentity(topEligibleSpeaker);
+      return;
+    }
+    setFloatedIdentity((previous) =>
+      previous && gridCandidateIdentities.includes(previous) ? previous : null,
+    );
+    // gridCandidateKey keeps the effect stable while the set of people is unchanged.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [floatActiveSpeaker, useGrid, topEligibleSpeaker, gridCandidateKey]);
+
+  shortcutActionsRef.current = {
+    toggleMic: () => {
+      void handleToggleMic();
+    },
+    toggleCamera: () => {
+      void handleToggleCamera();
+    },
+    toggleHand: handleToggleHand,
+    startPushToTalk,
+    endPushToTalk,
+  };
+
+  useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      setReactionPickerOpen(false);
-      if (chatOpenRef.current) {
-        chatOpenRef.current = false;
-        setChatOpen(false);
+      if (event.key === 'Escape') {
+        if (settingsOpenRef.current) {
+          settingsOpenRef.current = false;
+          setSettingsOpen(false);
+          return;
+        }
+        setReactionPickerOpen(false);
+        if (chatOpenRef.current) {
+          chatOpenRef.current = false;
+          setChatOpen(false);
+          setFocusedShareId(null);
+          return;
+        }
+        const target = event.target as HTMLElement | null;
+        if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
         setFocusedShareId(null);
         return;
       }
-      const target = event.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
-      setFocusedShareId(null);
+      const action = resolveShortcut(event, document.activeElement);
+      if (!action) return;
+      if (action.type === 'push-to-talk') {
+        event.preventDefault();
+        shortcutActionsRef.current.startPushToTalk();
+        return;
+      }
+      event.preventDefault();
+      if (action.action === 'toggleMic') shortcutActionsRef.current.toggleMic();
+      else if (action.action === 'toggleCamera') shortcutActionsRef.current.toggleCamera();
+      else shortcutActionsRef.current.toggleHand();
     };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (isPushToTalkKey(event)) shortcutActionsRef.current.endPushToTalk();
+    };
+    const onBlur = () => shortcutActionsRef.current.endPushToTalk();
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
   }, []);
 
   useEffect(() => {
@@ -1078,6 +1471,7 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
                     cameraOff={localCameraOff}
                     cameraOffLabel={localCameraOffLabel}
                     handRaised={localHandRaised}
+                    speaking={speakingIdentities.has(grant.identity)}
                     compact
                   />
                 </div>
@@ -1099,6 +1493,7 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
                         micMuted={publicationMuted(microphonePublication)}
                         cameraOff={!videoTrack}
                         handRaised={Boolean(hands[participant.identity])}
+                        speaking={speakingIdentities.has(participant.identity)}
                         compact
                       />
                     </div>
@@ -1111,51 +1506,85 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
           <div
             className={
               useGrid
-                ? 'absolute inset-0 grid grid-cols-2 grid-rows-[1.25fr_1fr] gap-2.5 bg-[#0D1117] p-2.5 lg:grid-cols-[1.45fr_1fr] lg:grid-rows-2'
+                ? `absolute inset-0 grid gap-2.5 bg-[#0D1117] p-2.5 ${
+                    orderedStageEntries.length === 3
+                      ? 'grid-cols-2 grid-rows-[1.25fr_1fr] lg:grid-cols-[1.45fr_1fr] lg:grid-rows-2'
+                      : orderedStageEntries.length === 4
+                        ? 'grid-cols-3 grid-rows-[1.15fr_0.85fr]'
+                        : 'grid-cols-2 auto-rows-fr lg:grid-cols-3'
+                  }`
                 : 'absolute inset-0'
             }
+            data-floated-identity={featuredIdentity ?? ''}
           >
-            {remotes.map((participant, index) => {
-              const displayName = participant.name || participant.identity;
-              const microphonePublication = participant.getTrackPublication(Track.Source.Microphone);
-              const videoTrack = remoteVideoTrack(participant);
-              return (
-                <VideoTile
-                  key={participant.identity}
-                  role="remote"
-                  name={displayName}
-                  identity={participant.identity}
-                  videoTrack={videoTrack}
-                  audioTrack={remoteAudioTrack(participant)}
-                  micMuted={publicationMuted(microphonePublication)}
-                  cameraOff={!videoTrack}
-                  handRaised={Boolean(hands[participant.identity])}
-                  compact={useGrid && index > 0}
-                  className={
-                    useGrid
-                      ? index === 0
-                        ? 'rounded-[14px] max-lg:col-span-2 lg:row-span-2'
-                        : 'rounded-[14px]'
-                      : undefined
+            {useGrid
+              ? orderedStageEntries.map((entry, index) => {
+                  const featured = index === 0;
+                  const tileClass = featured
+                    ? orderedStageEntries.length === 3
+                      ? 'rounded-[14px] max-lg:col-span-2 lg:row-span-2'
+                      : orderedStageEntries.length === 4
+                        ? 'rounded-[14px] col-span-3'
+                        : 'rounded-[14px] max-lg:col-span-2'
+                    : 'rounded-[14px]';
+                  if (entry.item.kind === 'local') {
+                    return (
+                      <VideoTile
+                        key={entry.identity}
+                        role="local"
+                        name={grant.name}
+                        identity={grant.identity}
+                        videoTrack={localVideoTrack}
+                        micMuted={publicationMuted(localMicPublication)}
+                        cameraOff={localCameraOff}
+                        cameraOffLabel={localCameraOffLabel}
+                        handRaised={localHandRaised}
+                        speaking={speakingIdentities.has(grant.identity)}
+                        compact={!featured}
+                        className={tileClass}
+                      />
+                    );
                   }
-                />
-              );
-            })}
-
-            {useGrid && (
-              <VideoTile
-                role="local"
-                name={grant.name}
-                identity={grant.identity}
-                videoTrack={localVideoTrack}
-                micMuted={publicationMuted(localMicPublication)}
-                cameraOff={localCameraOff}
-                cameraOffLabel={localCameraOffLabel}
-                handRaised={localHandRaised}
-                compact
-                className="rounded-[14px]"
-              />
-            )}
+                  const participant = entry.item.participant;
+                  const displayName = participant.name || participant.identity;
+                  const microphonePublication = participant.getTrackPublication(Track.Source.Microphone);
+                  const videoTrack = remoteVideoTrack(participant);
+                  return (
+                    <VideoTile
+                      key={entry.identity}
+                      role="remote"
+                      name={displayName}
+                      identity={participant.identity}
+                      videoTrack={videoTrack}
+                      audioTrack={remoteAudioTrack(participant)}
+                      micMuted={publicationMuted(microphonePublication)}
+                      cameraOff={!videoTrack}
+                      handRaised={Boolean(hands[participant.identity])}
+                      speaking={speakingIdentities.has(participant.identity)}
+                      compact={!featured}
+                      className={tileClass}
+                    />
+                  );
+                })
+              : remotes.map((participant) => {
+                  const displayName = participant.name || participant.identity;
+                  const microphonePublication = participant.getTrackPublication(Track.Source.Microphone);
+                  const videoTrack = remoteVideoTrack(participant);
+                  return (
+                    <VideoTile
+                      key={participant.identity}
+                      role="remote"
+                      name={displayName}
+                      identity={participant.identity}
+                      videoTrack={videoTrack}
+                      audioTrack={remoteAudioTrack(participant)}
+                      micMuted={publicationMuted(microphonePublication)}
+                      cameraOff={!videoTrack}
+                      handRaised={Boolean(hands[participant.identity])}
+                      speaking={speakingIdentities.has(participant.identity)}
+                    />
+                  );
+                })}
           </div>
 
           {!useGrid && (
@@ -1173,6 +1602,7 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
                 cameraOff={localCameraOff}
                 cameraOffLabel={localCameraOffLabel}
                 handRaised={localHandRaised}
+                speaking={speakingIdentities.has(grant.identity)}
                 compact
               />
             </div>
@@ -1192,13 +1622,48 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
         </section>
 
         <div className="flex min-h-0 flex-col gap-3 lg:h-full" data-testid="right-rail">
-          <Roster participants={roster} />
-          <SignalLogPanel entries={entries} />
+          {settingsOpen ? (
+            <CallSettingsSheet
+              devices={devices}
+              speakerSelectionSupported={speakerSelectionSupported}
+              micId={micId}
+              cameraId={cameraId}
+              speakerId={speakerId}
+              devicePending={devicePending}
+              onSelectMic={(deviceId) => void handleSelectMic(deviceId)}
+              onSelectCamera={(deviceId) => void handleSelectCamera(deviceId)}
+              onSelectSpeaker={(deviceId) => void handleSelectSpeaker(deviceId)}
+              floatActiveSpeaker={floatActiveSpeaker}
+              onToggleFloatSpeaker={handleToggleFloatSpeaker}
+              floatStatus={floatStatus}
+              onClose={handleCloseSettings}
+            />
+          ) : (
+            <>
+              <Roster participants={roster} />
+              <SignalLogPanel entries={entries} />
+            </>
+          )}
         </div>
       </main>
 
       <div className="relative flex-none" data-testid="controls-dock">
         {reactionPickerOpen && <ReactionPalette onReact={handleReact} />}
+        {pushToTalkActive && (
+          <div
+            className="pointer-events-none absolute bottom-full left-1/2 z-20 mb-2 flex -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-full border border-[#22C55E]/45 bg-[#0A0D12]/95 px-3.5 py-1.5 text-[11px] font-bold text-emerald-100 shadow-[0_10px_26px_rgba(0,0,0,0.45)] backdrop-blur"
+            role="status"
+            aria-live="polite"
+            data-testid="push-to-talk-banner"
+          >
+            <span className="h-2 w-2 rounded-full bg-[#22C55E]" aria-hidden="true" />
+            Push-to-talk live
+            <span className="font-semibold text-emerald-200/70">release Space to mute</span>
+            <kbd className="rounded-md border border-white/15 bg-white/[0.06] px-1.5 py-0.5 text-[9px] font-extrabold tracking-[0.08em] text-emerald-100">
+              SPACE HELD
+            </kbd>
+          </div>
+        )}
         <Controls
           state={controlsState}
           micEnabled={micEnabled}
@@ -1213,12 +1678,18 @@ export function RoomSession({ grant, onLeave }: RoomSessionProps) {
           unreadCount={unreadCount}
           reactionPickerOpen={reactionPickerOpen}
           handRaised={localHandRaised}
+          settingsOpen={settingsOpen}
+          noiseSuppression={noiseSuppression}
+          noisePending={noisePending}
+          pushToTalkActive={pushToTalkActive}
           onToggleMic={() => void handleToggleMic()}
           onToggleCamera={() => void handleToggleCamera()}
           onToggleScreenShare={() => void handleToggleScreenShare()}
           onToggleChat={handleToggleChat}
           onToggleReactions={handleToggleReactions}
           onToggleHand={handleToggleHand}
+          onToggleNoise={() => void handleToggleNoise()}
+          onToggleSettings={handleToggleSettings}
           onLeave={() => void handleLeave()}
         />
       </div>

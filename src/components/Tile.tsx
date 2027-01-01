@@ -15,6 +15,8 @@ interface VideoTileProps {
   cameraOffLabel?: string;
   /** Persistent raised-hand badge until the participant lowers their hand. */
   handRaised?: boolean;
+  /** True while LiveKit reports this participant as an active speaker. */
+  speaking?: boolean;
   /** Smaller type for the picture-in-picture tile and grid cells. */
   compact?: boolean;
   className?: string;
@@ -34,6 +36,7 @@ export function VideoTile({
   cameraOff,
   cameraOffLabel = 'Camera off',
   handRaised = false,
+  speaking = false,
   compact = false,
   className,
 }: VideoTileProps) {
@@ -95,6 +98,7 @@ export function VideoTile({
       data-camera-off={cameraOff ? 'true' : 'false'}
       data-muted={micMuted ? 'true' : 'false'}
       data-hand-raised={handRaised ? 'true' : 'false'}
+      data-speaking={speaking ? 'true' : 'false'}
     >
       <video
         ref={videoRef}
@@ -151,16 +155,40 @@ export function VideoTile({
         />
       )}
 
+      {speaking && (
+        <span
+          aria-hidden="true"
+          className="speaking-ring pointer-events-none absolute inset-0 z-[5] rounded-[inherit]"
+          data-testid={`${prefix}-speaking-ring`}
+        />
+      )}
+
       <div
         className={cn(
           'absolute bottom-3 left-3 z-10 inline-flex items-center gap-2 rounded-full bg-black/70 font-semibold text-white backdrop-blur-sm',
           compact ? 'px-2.5 py-1 text-[10px]' : 'px-3 py-1.5 text-[12.5px]',
+          speaking && 'ring-1 ring-[#A5B4FC]/60',
         )}
+        data-speaking={speaking ? 'true' : 'false'}
       >
-        <span className="h-1.5 w-1.5 flex-none rounded-full bg-[#22C55E]" aria-hidden="true" />
+        {speaking ? (
+          <span className="speaking-bars flex h-3 items-end gap-[2px]" aria-hidden="true">
+            <span />
+            <span />
+            <span />
+          </span>
+        ) : (
+          <span className="h-1.5 w-1.5 flex-none rounded-full bg-[#22C55E]" aria-hidden="true" />
+        )}
         <span className="tile-name">{isLocal ? `${name} (you)` : name}</span>
-        <span className={cn('font-bold uppercase tracking-[0.1em] text-white/50', compact ? 'hidden text-[8px]' : 'text-[9.5px]')}>
-          {isLocal ? 'Mirrored' : 'Remote'}
+        <span
+          className={cn(
+            'font-bold uppercase tracking-[0.1em]',
+            speaking ? 'text-[#C7D2FE]' : 'text-white/50',
+            compact ? 'hidden text-[8px]' : 'text-[9.5px]',
+          )}
+        >
+          {speaking ? 'Speaking' : isLocal ? 'Mirrored' : 'Remote'}
         </span>
       </div>
 
