@@ -17,7 +17,13 @@ export type IconName =
   | 'chat'
   | 'smilePlus'
   | 'hand'
-  | 'send';
+  | 'send'
+  | 'chevronDown'
+  | 'volume'
+  | 'settings'
+  | 'info'
+  | 'waveform'
+  | 'keyboard';
 
 interface IconProps extends Omit<SVGProps<SVGSVGElement>, 'name'> {
   name: IconName;
@@ -143,6 +149,45 @@ export function Icon({ name, size = 22, ...rest }: IconProps) {
         <>
           <path d="M21.5 2.5 10.5 13.5" />
           <path d="m21.5 2.5-6.8 19-4.2-8-8-4.2z" />
+        </>
+      )}
+      {name === 'chevronDown' && <path d="m6 9 6 6 6-6" />}
+      {name === 'volume' && (
+        <>
+          <path d="M11 5 6.5 8.5H3v7h3.5L11 19z" />
+          <path d="M15.5 8.5a5 5 0 0 1 0 7" />
+          <path d="M18.5 5.5a9 9 0 0 1 0 13" />
+        </>
+      )}
+      {name === 'settings' && (
+        <>
+          <path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h9M17 18h3" />
+          <circle cx="15" cy="6" r="2" />
+          <circle cx="9" cy="12" r="2" />
+          <circle cx="15" cy="18" r="2" />
+        </>
+      )}
+      {name === 'info' && (
+        <>
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 11v5.5" />
+          <circle cx="12" cy="7.8" r="0.7" fill="currentColor" stroke="none" />
+        </>
+      )}
+      {name === 'waveform' && (
+        <>
+          <path d="M3 12h2" />
+          <path d="M7 8v8" />
+          <path d="M11 4.5v15" />
+          <path d="M15 7v10" />
+          <path d="M19 9.5v5" />
+          <path d="M21.5 12h-.5" />
+        </>
+      )}
+      {name === 'keyboard' && (
+        <>
+          <rect x="2.5" y="6" width="19" height="12" rx="2.5" />
+          <path d="M6.5 10h.01M10 10h.01M13.5 10h.01M17 10h.01M7.5 14h9" />
         </>
       )}
     </svg>

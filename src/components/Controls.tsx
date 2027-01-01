@@ -17,12 +17,18 @@ interface ControlsProps {
   unreadCount: number;
   reactionPickerOpen: boolean;
   handRaised: boolean;
+  settingsOpen: boolean;
+  noiseSuppression: boolean;
+  noisePending: boolean;
+  pushToTalkActive: boolean;
   onToggleMic: () => void;
   onToggleCamera: () => void;
   onToggleScreenShare: () => void;
   onToggleChat: () => void;
   onToggleReactions: () => void;
   onToggleHand: () => void;
+  onToggleNoise: () => void;
+  onToggleSettings: () => void;
   onLeave: () => void;
 }
 
@@ -49,12 +55,18 @@ export function Controls({
   unreadCount,
   reactionPickerOpen,
   handRaised,
+  settingsOpen,
+  noiseSuppression,
+  noisePending,
+  pushToTalkActive,
   onToggleMic,
   onToggleCamera,
   onToggleScreenShare,
   onToggleChat,
   onToggleReactions,
   onToggleHand,
+  onToggleNoise,
+  onToggleSettings,
   onLeave,
 }: ControlsProps) {
   const ready = state === 'ready';
@@ -63,9 +75,11 @@ export function Controls({
       ? 'Starting microphone'
       : state === 'unavailable'
         ? 'Microphone unavailable'
-        : micEnabled
-          ? 'Mute microphone'
-          : 'Unmute microphone';
+        : pushToTalkActive
+          ? 'Talking — release Space to mute'
+          : micEnabled
+            ? 'Mute microphone'
+            : 'Unmute microphone';
   const cameraLabel =
     state === 'starting'
       ? 'Starting camera'
@@ -91,6 +105,7 @@ export function Controls({
       ? `Open chat, ${unreadCount} unread`
       : 'Open chat';
   const handLabel = handRaised ? 'Lower hand' : 'Raise hand';
+  const noiseLabel = noiseSuppression ? 'Turn noise suppression off' : 'Turn noise suppression on';
 
   return (
     <footer className="flex flex-none justify-center px-3 pb-4 pt-1 lg:pb-5" aria-label="Call controls">
@@ -98,20 +113,32 @@ export function Controls({
         <Button
           variant={ready && !micEnabled ? 'off' : 'ghost'}
           size="pill"
+          className={
+            pushToTalkActive
+              ? 'dock-kbd border border-[#22C55E]/55 bg-[#22C55E]/15 text-emerald-100 hover:bg-[#22C55E]/25'
+              : 'dock-kbd'
+          }
+          data-key={pushToTalkActive ? 'Space' : 'M'}
           data-testid="mute-button"
-          data-state={ready ? (micEnabled ? 'on' : 'off') : state}
+          data-state={ready ? (pushToTalkActive ? 'talking' : micEnabled ? 'on' : 'off') : state}
+          data-ptt={pushToTalkActive ? 'active' : 'idle'}
           aria-pressed={ready ? !micEnabled : undefined}
           aria-label={micLabel}
           onClick={onToggleMic}
           disabled={!ready || micPending || leaving}
         >
           <Icon name={micIcon} size={17} />
-          <ControlLabel full={micLabel} short={micEnabled ? 'Mute mic' : 'Unmute mic'} />
+          <ControlLabel
+            full={pushToTalkActive ? 'Talking' : micLabel}
+            short={micEnabled || pushToTalkActive ? 'Mute mic' : 'Unmute mic'}
+          />
         </Button>
 
         <Button
           variant={ready && !cameraEnabled ? 'off' : 'ghost'}
           size="pill"
+          className="dock-kbd"
+          data-key="V"
           data-testid="camera-button"
           data-state={ready ? (cameraEnabled ? 'on' : 'off') : state}
           aria-pressed={ready ? !cameraEnabled : undefined}
@@ -188,9 +215,10 @@ export function Controls({
           size="pill"
           className={
             handRaised
-              ? 'border border-[#FBBF24]/45 bg-[#FBBF24]/15 text-[#FDE68A] hover:bg-[#FBBF24]/25'
-              : undefined
+              ? 'dock-kbd border border-[#FBBF24]/45 bg-[#FBBF24]/15 text-[#FDE68A] hover:bg-[#FBBF24]/25'
+              : 'dock-kbd'
           }
+          data-key="H"
           data-testid="hand-button"
           data-state={handRaised ? 'raised' : 'idle'}
           aria-pressed={handRaised}
@@ -203,6 +231,58 @@ export function Controls({
         </Button>
 
         <span className="mx-1 h-5 w-px bg-white/10" aria-hidden="true" />
+
+        <Button
+          variant="ghost"
+          size="pill"
+          className={
+            noiseSuppression
+              ? 'border border-[#22C55E]/40 bg-[#22C55E]/10 text-emerald-100 hover:bg-[#22C55E]/20'
+              : 'border border-white/10 text-zinc-300'
+          }
+          data-testid="noise-toggle-button"
+          data-state={noiseSuppression ? 'on' : 'off'}
+          aria-pressed={noiseSuppression}
+          aria-label={noiseLabel}
+          title={
+            noiseSuppression
+              ? 'Noise suppression on — echo cancellation and auto gain stay on'
+              : 'Noise suppression off — echo cancellation and auto gain stay on'
+          }
+          onClick={onToggleNoise}
+          disabled={!ready || noisePending || leaving}
+        >
+          <Icon name="waveform" size={17} />
+          <ControlLabel full={noiseSuppression ? 'Noise on' : 'Noise off'} short="Noise" />
+          <span
+            aria-hidden="true"
+            className={`relative ml-0.5 inline-flex h-[18px] w-[30px] flex-none items-center rounded-full transition-colors ${
+              noiseSuppression ? 'bg-[#22C55E]' : 'bg-[#2A303C]'
+            }`}
+          >
+            <span
+              className={`absolute top-[2px] h-[14px] w-[14px] rounded-full bg-white shadow transition-all ${
+                noiseSuppression ? 'left-[14px]' : 'left-[2px]'
+              }`}
+            />
+          </span>
+        </Button>
+
+        <Button
+          variant={settingsOpen ? 'default' : 'ghost'}
+          size="pill"
+          data-testid="settings-button"
+          data-state={settingsOpen ? 'open' : 'closed'}
+          aria-pressed={settingsOpen}
+          aria-expanded={settingsOpen}
+          aria-controls="call-settings-panel"
+          aria-label={settingsOpen ? 'Close call settings' : 'Call settings'}
+          onClick={onToggleSettings}
+          disabled={!ready || leaving}
+        >
+          <Icon name="settings" size={17} />
+          <ControlLabel full="Settings" short="Settings" />
+        </Button>
 
         <Button
           variant="danger"
