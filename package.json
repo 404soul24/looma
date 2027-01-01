@@ -2,6 +2,7 @@
   "name": "looma",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "description": "An open-source video room slice built on LiveKit.",
   "type": "module",
   "engines": {

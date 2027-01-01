@@ -7,7 +7,7 @@ export const metadata: Metadata = {
   title: 'Looma — self-hosted video rooms',
   description: 'A small, self-hosted video room built on LiveKit.',
   icons: {
-    icon: '/logo-woven-loop.png',
+    icon: [{ url: '/favicon.svg', type: 'image/svg+xml' }],
   },
 };
 
